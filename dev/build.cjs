@@ -1,0 +1,15 @@
+// Produce a network-free edition. No storage keys, web services or accounts from the original game.
+const fs=require('node:fs'),path=require('node:path')
+process.chdir(path.join(__dirname,'..'))
+const read=name=>fs.readFileSync(name,'utf8')
+const uri=(name,type)=>'data:'+type+';base64,'+fs.readFileSync(name).toString('base64')
+const assets={}
+for(const jpg of fs.readdirSync('assets').filter(n=>n.endsWith('.jpg')))assets[jpg]=uri('assets/'+jpg,'image/jpeg')
+const css=read('style.css').replace(/url\((assets\/[^)]+\.ttf)\)/g,(_,name)=>'url('+uri(name,'font/ttf')+')')
+const licenses=['LICENSE','mplusrounded1c-OFL.txt','roundedmplus1c-OFL.txt'].map(f=>read('assets/'+f)).join('\n')
+const out=read('index.html')
+.replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+css+'</style>\n<script>window.ZAssets='+JSON.stringify(assets)+'</script>')
+.replace(/<script src="([^"]+)"><\/script>/g,(_,name)=>'<script>\n'+read(name).replace(/<\/script/gi,'<\\/script')+'\n</script>')
+.replace('</body>',()=>'<script type="text/plain" id="credits">YAEIwithZ · Original camping assets from YAEI. Ground / bark / rock textures from Poly Haven CC0.\n'+licenses+'</script></body>')
+fs.writeFileSync('YAEIwithZ.html',out)
+console.log('YAEIwithZ.html',Math.round(Buffer.byteLength(out)/1024)+' KiB')

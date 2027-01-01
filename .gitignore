@@ -1,0 +1,8 @@
+/YAEIwithZ.html
+/dev/*.jpg
+/dev/*.png
+/dev/*.log
+/node_modules/
+/.firebase/
+/firebase-debug*.log
+.DS_Store

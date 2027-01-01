@@ -9,18 +9,36 @@ assert(url.protocol==='http:'&&url.hostname==='127.0.0.1'||
 
 function observe(){
  const start=ZGame.start,draw=THREE.Scene.prototype.onBeforeRender
- window.fieldDraws=0
- ZGame.start=(...args)=>window.live=start(...args)
+ ZGame.start=(...args)=>{
+  const g=start(...args)
+  if(g.practice){window.practice=g;window.original=window.live}
+  else window.live=g
+  return g
+ }
  THREE.Scene.prototype.onBeforeRender=function(renderer,scene,camera,...args){
-  if(window.live&&camera.isPerspectiveCamera){window.fieldDraws++;window.fieldAspect=camera.aspect}
+  if(window.live&&camera.isPerspectiveCamera)window.fieldAspect=camera.aspect
   return draw.call(this,renderer,scene,camera,...args)
+ }
+ // WebKit supports native taps but cannot construct Touch objects for a
+ // sustained drag. Keep the original hit target for the entire gesture.
+ let finger
+ window.touch=(type,selector)=>{
+  if(type==='start'){
+   const r=document.querySelector(selector).getBoundingClientRect()
+   const clientX=r.left+r.width/2,clientY=r.top+r.height/2
+   finger={identifier:0,clientX,clientY,target:document.elementFromPoint(clientX,clientY)}
+  }
+  if(type==='move')finger={...finger,clientY:finger.clientY-42}
+  const touches=type==='end'?[]:[finger]
+  finger.target.dispatchEvent(Object.assign(new Event('touch'+type,{bubbles:true,cancelable:true}),
+   {touches,targetTouches:touches,changedTouches:[finger]}))
  }
 }
 
 function state(){
- const {t,fire,p,enemies,items,holding}=live
+ const {t,fire,p,enemies,items,holding,looted,logs,meals,made,kills,traps,result}=live
  return {t,fire,player:{...p},enemies:enemies.map(e=>[e.id,e.x,e.z,e.hp,e.windup]),
-  supplies:items.length,action:holding?.key,clock:document.querySelector('#clock').textContent}
+  supplies:items.map(i=>[i.id,i.kind,i.x,i.z]),action:holding?.key,looted,logs,meals,made,kills,traps,result}
 }
 
 async function main(){
@@ -35,12 +53,18 @@ async function main(){
    return req.method()==='GET'&&u.origin===url.origin&&u.pathname.startsWith(url.pathname)?route.continue():route.abort()
   })
   const press=q=>phone?page.locator(q).tap({timeout:5000}):page.locator(q).click({timeout:5000})
-  const shot=id=>page.screenshot({path:path.join(__dirname,(phone?'phone':'desk')+'-tutorial-'+id+'.jpg'),quality:92})
+  const shot=id=>page.screenshot({path:path.join(__dirname,(phone?'phone':'desk')+'-practice-'+id+'.jpg'),quality:90})
   const saved=()=>page.evaluate(()=>localStorage.getItem('yaeiwithz.v1.tutorial'))
-  const step=()=>page.clock.fastForward(120)
+  const topic=()=>page.locator('#tutorial').getAttribute('data-topic')
+  const step=async(n=1)=>{for(let i=0;i<n;i++)await page.clock.fastForward(140)}
+  const finger=(type,q)=>page.evaluate(([type,q])=>touch(type,q),[type,q])
+  const key=(selector,code)=>phone?press(selector):page.keyboard.press(code)
+  const down=(selector,code)=>phone?finger('start',selector):page.keyboard.down(code)
+  const up=code=>phone?finger('end'):page.keyboard.up(code)
+  const controls={Move:phone?'#stick':'#motion',Loot:'#interact',Fire:'#interact',Energy:'[data-act=cook]',
+   Trap:'[data-act=trap]',Dark:'[data-act=lantern]',Attack:'[data-act=attack]',Fight:'[data-act=dodge]',Bomb:'[data-act=flashbang]'}
   async function rotate(size){
    await page.setViewportSize(size)
-   // WebKit can deliver the native resize after the simulated clock advances.
    const drawn=()=>page.evaluate(()=>Math.abs(fieldAspect-innerWidth/innerHeight)<.01)
    for(let i=0;i<12&&!await drawn();i++){
     await step()
@@ -48,16 +72,20 @@ async function main(){
    }
    assert(await drawn(),'Redraw after viewport resize to '+size.width)
   }
-  async function energyVisible(){
-   assert(await page.evaluate(()=>{
-    const r=document.querySelector('#tutorial').getBoundingClientRect()
-    return Array.from(document.querySelectorAll('.teaching')).every(el=>{
-     const b=el.getBoundingClientRect()
-     return r.bottom<=b.top||r.top>=b.bottom||r.left>=b.right||r.right<=b.left
-    })
-   }),'Highlighted controls should remain visible at '+page.viewportSize().width)
+  async function reachable(name){
+   const reason=await page.evaluate(q=>{
+    const guide=document.querySelector('#tutorial').getBoundingClientRect()
+    if(guide.left<-.5||guide.top<-.5||guide.right>innerWidth+.5||guide.bottom>innerHeight+.5)return 'guide offscreen'
+    if(!q)return
+    const target=document.querySelector(q),r=target.getBoundingClientRect()
+    const x=r.left+r.width/2,y=r.top+r.height/2
+    if(x>guide.left&&x<guide.right&&y>guide.top&&y<guide.bottom)return 'covered by guide'
+    if(q==='#motion')return
+    const hit=document.elementFromPoint(x,y)
+    if(q==='#stick'?hit?.id!=='world':!target.contains(hit))return 'cannot reach '+q
+   },controls[name]||null)
+   assert(!reason,name+' at '+page.viewportSize().width+': '+reason)
   }
-  const dialog=page.locator('body[data-mode=tutorial] dialog#tutorial[open]')
   await page.clock.install()
   async function start(reload=false){
    if(reload){await page.clock.resume();await page.reload()}
@@ -68,81 +96,114 @@ async function main(){
    await press('#start')
    await step()
   }
-  async function checkFrozen(before){
-   await page.keyboard.down('KeyA')
-   for(const key of ['KeyJ','KeyE','KeyL','Digit2'])await page.keyboard.press(key)
-   await page.clock.fastForward(12000)
-   await step()
-   await page.keyboard.up('KeyA')
-   assert(await dialog.isVisible())
-   assert.deepEqual(await page.evaluate(state),before,'Field advanced or accepted gameplay input during the tutorial')
-  }
   async function playing(since=0){
    assert(await page.locator('body[data-mode=play]').isVisible())
    assert(await page.locator('#tutorial').isHidden())
    await step()
    const after=await page.evaluate(state)
    assert(after.t>since&&after.t-since<.5,'Play should resume without catching up on tutorial time')
+   assert(await page.evaluate(()=>!window.practice||live===original),'Resume the same real session')
    assert.equal(await saved(),'1')
+  }
+  async function lesson(name,before,capture){
+   for(let i=0;i<10&&await topic()!==name;i++)await step()
+   assert.equal(await topic(),name,'Expected next practice step '+name)
+   await step()
+   assert(await page.locator('body[data-mode=tutorial] #tutorial').isVisible())
+   const title=await page.locator('#tutorialTitle').innerText(),text=await page.locator('#tutorialText').innerText()
+   assert(title.trim()&&text.trim())
+   assert.doesNotMatch(title+text,/50\s*日|tutorial[A-Z]|trainingBlast[A-Z]/)
+   assert.equal(await page.locator('#tutorialSkip').isVisible(),name!=='Done')
+   assert.equal(await page.locator('#tutorialNext').isVisible(),name==='Done')
+   assert.equal(await page.locator('#tutorialEnergy').isVisible(),name==='Energy')
+   if(capture)await shot(name)
+   await reachable(name)
+   assert.deepEqual(await page.evaluate(state),before,'Practice changed the real run on '+name)
+  }
+  async function walk(before,capture){
+   await lesson('Move',before,capture)
+   assert(await page.evaluate(()=>practice!==live&&practice.practice&&fieldAspect>0))
+   for(const code of ['KeyJ','KeyE','KeyL','Digit2','KeyG'])await page.keyboard.press(code)
+   await page.clock.fastForward(12000)
+   await step()
+   assert.equal(await topic(),'Move','Unrelated keys and time cannot complete a step')
+   assert.deepEqual(await page.evaluate(state),before)
+   const z=await page.evaluate(()=>practice.p.z)
+   await down('#stick','KeyW')
+   if(phone)await finger('move')
+   for(let i=0;i<18&&await topic()==='Move';i++)await step()
+   await up('KeyW')
+   assert(await page.evaluate(start=>practice.p.z<start,z),'Actual movement toward timber')
+   await lesson('Loot',before,capture)
+  }
+  async function complete(before,capture=false){
+   await walk(before,capture)
+   await key('#interact','KeyE')
+   await lesson('Fire',before,capture)
+   assert.equal(await page.evaluate(()=>practice.looted),1)
+   await key('#interact','KeyE')
+   await lesson('Energy',before,capture)
+   assert.equal(await page.evaluate(()=>practice.logs),1)
+   const [food,efficiency]=await page.evaluate(()=>Array.from(document.querySelector('#tutorialEnergy').rows,
+    r=>Array.from(r.cells).slice(1).map(c=>Number(c.textContent.replace('×','')))))
+   assert.deepEqual(food,[0,50,100])
+   assert.deepEqual(efficiency,await page.evaluate(levels=>levels.map(food=>
+    ZGame.staminaCost({food:50},'dodge')/ZGame.staminaCost({food},'dodge')),food))
+   if(phone&&capture){
+    for(const [width,height] of [[320,568],[375,667],[667,375],[844,390],[568,320]]){
+     await rotate({width,height})
+     await shot('Energy-'+width)
+     await reachable('Energy')
+     assert.equal(await topic(),'Energy')
+    }
+   }
+   for(const [name,code,duration,next] of [['Energy','KeyF',2000,'Trap'],['Trap','KeyB',3200,'Dark']]){
+    const supplies=()=>page.evaluate(()=>[practice.p.wood,practice.p.meal,practice.meals,practice.made])
+    const stock=await supplies()
+    await down(controls[name],code)
+    await step(3)
+    assert(await page.evaluate(()=>practice.holding?.progress>0))
+    if(capture){
+     await shot(name+'-charging')
+     assert(await page.evaluate(()=>{
+      const bar=document.querySelector('#building div').getBoundingClientRect()
+      const card=document.querySelector('#tutorial').getBoundingClientRect()
+      return bar.height>0&&bar.bottom<=innerHeight&&(card.bottom<=bar.top||card.right<=bar.left||card.top>=bar.bottom)
+     }),'Charge meter should be visible while following '+name)
+    }
+    await up(code)
+    await step(2)
+    assert.equal(await topic(),name,'Early release should allow retry')
+    assert.deepEqual(await supplies(),stock)
+    await down(controls[name],code)
+    await step(Math.ceil(duration/140)+1)
+    await up(code)
+    await lesson(next,before,capture)
+   }
+   assert.deepEqual(await page.evaluate(()=>[practice.meals,practice.made]),[1,1])
+   if(phone&&capture)await rotate(viewport)
+   for(const [name,code,next] of [['Dark','KeyL','Attack'],['Attack','KeyJ','Fight'],['Fight','Space','Bomb'],['Bomb','KeyG','Done']]){
+    await key(controls[name],code)
+    await lesson(next,before,capture)
+   }
+   await press('#tutorialNext')
+   await playing(before.t)
   }
 
   await start()
-  assert(await dialog.isVisible())
-  assert(await page.evaluate(()=>fieldDraws>0),'The field must be drawn behind the guide')
   const initial=await page.evaluate(state)
   assert.equal(initial.t,0)
   assert.equal(initial.enemies.length,0)
   assert.doesNotMatch(await page.locator('#manual').textContent(),/50\s*日/)
   assert.doesNotMatch(await page.locator('#run').textContent(),/\/\s*50/)
-  await checkFrozen(initial)
-  const steps=8,titles=new Set()
-  for(let n=1;n<=steps;n++){
-   assert(await dialog.isVisible(),'Missing page '+n)
-   const title=await page.locator('#tutorialTitle').innerText()
-   const text=await page.locator('#tutorialText').innerText()
-   assert(title.trim()&&text.trim())
-   assert.doesNotMatch(title+text,/50\s*日|tutorial[A-Z]/)
-   if(n===1)assert.match(title+text,/一晩/)
-   assert.equal(await page.locator('#tutorialEnergy').isVisible(),n===4)
-   if(n===4){
-    assert.match(text,/空腹.*スタミナ.*回復/)
-    assert.match(text,phone?/調理.*長押し/:/F .*長押し/)
-    assert(await page.locator('#status.teaching').isVisible())
-    assert(await page.locator('[data-act=cook].teaching').isVisible())
-    const [food,efficiency]=await page.evaluate(()=>Array.from(document.querySelector('#tutorialEnergy').rows,
-     r=>Array.from(r.cells).slice(1).map(c=>Number(c.textContent.replace('×','')))))
-    assert.deepEqual(food,[0,50,100])
-    assert.deepEqual(efficiency,await page.evaluate(levels=>levels.map(food=>
-     ZGame.staminaCost({food:50},'dodge')/ZGame.staminaCost({food},'dodge')),food))
-    await energyVisible()
-   }
-   titles.add(title)
-   if(n===2){
-    await press('#tutorialPrev')
-    assert.equal(await page.locator('#tutorialTitle').innerText(),[...titles][0])
-    await press('#tutorialNext')
-    assert.equal(await page.locator('#tutorialTitle').innerText(),title)
-   }
-   if(phone&&n===3)await rotate({width:844,height:390})
-   await step()
-   await shot(n)
-   if(phone&&n===4){
-    for(const [width,height] of [[568,320],[320,568],[375,667],[667,375]]){
-     await rotate({width,height})
-     await shot('food-'+width)
-     await energyVisible()
-    }
-    await rotate(viewport)
-    await shot('food')
-    await energyVisible()
-   }
-   assert.deepEqual(await page.evaluate(state),initial,'Step '+n+' changed the run')
-   await press('#tutorialNext')
-  }
-  assert.equal(titles.size,steps)
-  await playing()
-
-  // A replay must freeze an existing encounter, without recreating the player.
+  await press('#pause')
+  assert(await page.locator('#tutorial').isHidden())
+  assert(await page.locator('#tutorialReplay').isHidden())
+  await press('#go')
+  assert.equal(await topic(),'Move')
+  assert.deepEqual(await page.evaluate(state),initial)
+  await complete(initial,true)
+  // Replaying or skipping during a live encounter preserves the paused run.
   await page.evaluate(()=>live.spawn('walker',live.p.x+4,live.p.z))
   await step()
   for(const skip of [true,false]){
@@ -150,25 +211,23 @@ async function main(){
    const encounter=await page.evaluate(state)
    assert.equal(encounter.enemies.length,1)
    await press('#tutorialReplay')
-   await checkFrozen(encounter)
-   if(skip)await press('#tutorialSkip')
-   else for(let i=0;i<steps;i++)await press('#tutorialNext')
-   await playing(encounter.t)
+   if(skip){
+    await walk(encounter,false)
+    await press('#tutorialSkip')
+    await playing(encounter.t)
+   }else await complete(encounter)
   }
-
   await start(true)
   await playing()
-  // Simulate a first visit in this disposable context and skip partway through.
   await page.evaluate(()=>localStorage.removeItem('yaeiwithz.v1.tutorial'))
   await start(true)
-  assert(await dialog.isVisible())
-  await press('#tutorialNext')
+  await walk(await page.evaluate(state),false)
   await press('#tutorialSkip')
   await playing()
   await start(true)
   await playing()
   assert.deepEqual(errors,[])
-  console.log(phone?'WebKit':'Edge','OK: first-night tutorial, freeze, navigation, replay, skip and reload')
+  console.log(phone?'WebKit':'Edge','OK: interactive practice, real inputs, hold retry, isolated run, replay, skip and reload')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

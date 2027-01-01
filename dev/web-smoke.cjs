@@ -52,7 +52,7 @@ async function smoke() {
       assert(loaded.has(file.origin + file.pathname), 'Missing asset ' + name)
     }
     await click('#start')
-    await click('body[data-mode=tutorial] #tutorial[open] #tutorialSkip')
+    await click('body[data-mode=tutorial] #tutorial[data-topic=Move] #tutorialSkip')
     await page.waitForSelector('[data-mode=play] #hud')
     await page.waitForFunction(() => /^\d\d:\d\d$/.test(document.querySelector('#clock').textContent))
     assert.equal(await page.locator('#tools .holdLabel:visible').count(),3)

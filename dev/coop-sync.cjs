@@ -11,7 +11,7 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 async function pair({holdInitial=false,publicMatch=false}={}){
  let now=1000
  function peer(slot){
-  const p={out:[],notices:0},listeners={}
+  const p={out:[],notices:0,howls:[]},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
@@ -36,7 +36,10 @@ async function pair({holdInitial=false,publicMatch=false}={}){
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
   p.engine=controller.init({view:{obstacles:[]},standardize:()=>false,
-   emit(e){if(e.type==='restock')p.notices++},notify(){},begin(game){p.game=game}})
+   emit(e){
+    if(e.type==='restock')p.notices++
+    if(e.type.startsWith('howler'))p.howls.push(e.type)
+   },notify(){},begin(game){p.game=game}})
   return p
  }
  const host=peer(0),guest=peer(1)
@@ -66,6 +69,41 @@ async function pair({holdInitial=false,publicMatch=false}={}){
  assert.equal(guest.game.p.slot,1)
  return {host,guest,step}
 }
+
+test('both peers see the elite tell and the same cancellation, reinforcement, loot and kill',async()=>{
+ for(const interrupt of [false,true]){
+  const {host,guest,step}=await pair()
+  step(15)
+  const g=host.game
+  const howler=g.spawn('howler',.3,7)
+  const normal=g.spawn('brute',-9,6);normal.stun=15
+  g.squad[1].flashbang=1
+  step(44)
+  for(const peer of [host,guest]){
+   const e=peer.game.enemies.find(i=>i.id===howler.id)
+   assert.ok(e.howler&&e.howl>2&&e.howl<2.5&&e.max===320)
+   assert.ok(!peer.game.enemies.find(i=>i.id===normal.id).howler)
+   assert.deepEqual(peer.howls,['howlerArrive','howlerCharge'])
+  }
+  if(interrupt)guest.game.action('flashbang')
+  step(150)
+  for(const peer of [host,guest]){
+   assert.equal(peer.game.enemies.filter(e=>e.kind==='runner').length,interrupt?0:2)
+   assert.equal(peer.howls.at(-1),interrupt?'howlerStop':'howlerCall')
+   assert.equal(peer.game.enemies.find(i=>i.howler).howl,0)
+  }
+  const before=g.items.length
+  howler.hp=1
+  guest.game.action('grenade')
+  step(12)
+  for(const peer of [host,guest]){
+   assert.equal(peer.howls.at(-1),'howlerKill')
+   assert.equal(peer.game.squad[1].kills,1)
+   assert.equal(peer.game.kills,1)
+   assert.deepEqual(Array.from(peer.game.items.slice(before),i=>i.kind),['ammo','kit'])
+  }
+ }
+})
 
 test('all nine supply drops refill only picked sites and notify both players',async()=>{
  const {host,guest,step}=await pair()

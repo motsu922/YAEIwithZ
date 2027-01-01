@@ -247,6 +247,22 @@ async function main(){
    const kills=tallies.reduce((a,b)=>a+b,0)
    await Promise.all(pages.map(p=>p.waitForFunction(()=>live.t>181&&live.night===1&&
     !live.result&&!endCount&&document.body.dataset.mode==='play')))
+   if(!dropin){
+    stage='co-op Howler charge, visual tell and flash interrupt'
+    await host.evaluate(()=>{
+     live.enemies.length=0
+     Object.assign(live.p,{x:2.1,z:5.2,flashbang:1,lantern:true,oil:50,cool:0})
+     live.holdForShot=true
+     live.spawn('howler',2.45,2.65)
+    })
+    await Promise.all(pages.map(p=>p.waitForFunction(()=>
+     live.enemies.some(e=>e.howler&&e.howl>0&&e.howl<2.1)&&document.querySelector('#goal').offsetWidth>0&&
+     /咆哮まで [12]秒/.test(document.querySelector('#goal').textContent))))
+    await shot(host,'howler')
+    await host.evaluate(()=>{live.holdForShot=false;live.action('flashbang')})
+    await Promise.all(pages.map(p=>p.waitForFunction(()=>
+     live.enemies.some(e=>e.howler&&!e.howl&&e.blind>0)&&!document.querySelector('#goal').textContent.includes('咆哮まで'))))
+   }
    stage='ten-minute helicopter rescue away from camp'
    await host.evaluate(()=>{
     const survivor=live.squad.slice().reverse().find(m=>m.hp>0)
@@ -623,8 +639,12 @@ async function main(){
   await host.evaluate(()=>{
    const tick=live.tick
    live.tick=(...args)=>{
-    live.enemies=live.enemies.filter(e=>e.feralSlot!=null)
-    for(const e of live.enemies)e.cool=10
+    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.howler)
+    for(const e of live.enemies){
+     if(e.feralSlot!=null)e.cool=10
+     // Allow a screenshot on slow software renderers without losing the tell.
+     if(live.holdForShot&&e.howler&&e.howl>0)e.howl=Math.max(e.howl,1.4)
+    }
     return tick(...args)
    }
   })

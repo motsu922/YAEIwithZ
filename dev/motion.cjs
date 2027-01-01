@@ -119,6 +119,32 @@ async function main() {
     await shot('trail')
     console.log('Survivor trail',trail)
     assert.ok(trail.x>fromX && trail.count && trail.red && trail.inView,'Expected a red trail from the injured survivor')
+    await page.keyboard.down('KeyD')
+    for(let i=0;i<7;i++)await page.clock.fastForward(100)
+    await page.keyboard.up('KeyD')
+    const marks=await page.evaluate(()=>{
+      live.enemies.length=0
+      window.hunter=live.spawn('walker',live.p.x-2.65,live.p.z+5.1)
+      return live.trail.length
+    })
+    await page.clock.runFor(180)
+    assert(await page.evaluate(()=>hunter.tracking&&hunter.mark&&
+      field.getObjectsByProperty('name','scent-tracking').some(o=>o.visible&&o.parent.visible)))
+    assert(await page.locator('[data-act=heal].bleeding').isVisible())
+    await shot('scent')
+    const hand=buttons.find(b=>b.action==='heal')
+    await page.mouse.click(hand.x,hand.y)
+    await page.clock.runFor(310)
+    const stopped=await page.evaluate(()=>({bleeding:live.p.bleeding,hp:live.p.hp,kit:live.p.kit,
+      tracks:live.trail.length,tracking:hunter.tracking,msg:document.querySelector('#guide').textContent}))
+    assert.deepEqual(stopped,{bleeding:false,hp:96,kit:0,tracks:marks,tracking:true,msg:'止血した · HP +46'})
+    assert(!(await page.locator('[data-act=heal].bleeding').isVisible()))
+    await shot('bandaged')
+    await page.keyboard.down('KeyD')
+    for(let i=0;i<12;i++)await page.clock.fastForward(100)
+    await page.keyboard.up('KeyD')
+    assert.equal(await page.evaluate(()=>live.trail.length),marks)
+    console.log('Bandaged, existing scent still followed',stopped)
     assert.deepEqual(errors,[])
     console.log(phone?'WebKit':'Edge','OK: tools, airborne and landed blood, cleanup, survivor trail')
   } finally { await browser.close() }

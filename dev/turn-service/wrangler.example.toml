@@ -8,6 +8,15 @@ enabled = false
 
 [vars]
 TURN_ENABLED = "false"
+CF_ACCOUNT_ID = ""
+
+[[durable_objects.bindings]]
+name = "RELAY_QUOTA"
+class_name = "TurnQuota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TurnQuota"]
 
 # Use unique namespace IDs within the account.
 [[ratelimits]]

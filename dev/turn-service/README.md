@@ -1,13 +1,21 @@
 # YAEIwithZ 招待時の中継用 Worker
 
-**準備のみ。初期設定では中継は無効です。** ゲームの Web 公開でこの Worker が起動することはありません。サービス登録、外部へのデプロイ、課金を伴う操作、中継の有効化は、事前にオーナーの確認を取ってください。
+初期設定では中継は無効です。Worker は Web ゲームとは別にデプロイします。直接接続できる組には影響しません。
 
 ## ローカル検証
 
 リポジトリのルートで次を実行します。Node.js 24 で検証しています。テストでは上流への通信と回数制限を置き換えるため、アカウントや鍵は不要です。
 
 ```sh
-node --test dev/turn-service/worker.test.mjs
+node --test dev/turn-service/*.test.mjs
+```
+
+Cloudflare の実行環境との互換性も確認できます。このディレクトリで次を実行します。Wrangler 4.177.0 付属の Miniflare 5 が外部 API をテスト用に置き換えます。2 件発行後、実時間で約 45 秒待ち、両方の取り消しと新規発行の停止を確認します。
+
+```sh
+npm install --no-save --package-lock=false wrangler@4.177.0
+npx wrangler deploy --dry-run --config wrangler.example.toml --outdir .wrangler/dry-run
+node local-smoke.cjs
 ```
 
 ## 接続の流れ
@@ -19,12 +27,22 @@ node --test dev/turn-service/worker.test.mjs
 
 Worker は認証情報、招待コード、IP をログに出力しません。リクエストとレスポンスの本文は保存せず、回数制限のキーにはハッシュ値を使います。許可するブラウザの配信元は YAEI の Hosting 2 ドメインと `https://motsu922.github.io` です。利用先は `turn.cloudflare.com` の指定ポートに限定します。
 
-## オーナー確認後の設定手順
+## 通信量による自動停止
 
-1. [Realtime の料金](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)、Workers と Firestore の利用枠、通知設定、停止手段を確認します。設定例は 1 分間に IP ごとに 24 回、同じ部屋の同じ席につき 6 回までです。[回数制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) は拠点別の概算です。通信量や請求額には上限を設けません。
-2. `wrangler.example.toml` をローカルの `wrangler.toml` に複製し、Worker 名と 2 つの `namespace_id` が他の設定と重ならないことを確認します。テスト用は本番と分けます。最初は `TURN_ENABLED = "false"` のままこのディレクトリで `npx wrangler deploy` を実行します。
-3. YAEIwithZ 専用の TURN キーを発行し、ID とシークレットをそれぞれ `npx wrangler secret put TURN_KEY_ID` と `npx wrangler secret put TURN_KEY_API_TOKEN` の対話入力で登録します。[secret put](https://developers.cloudflare.com/workers/configuration/secrets/) は Worker を再デプロイします。鍵や一時トークンは公開リポジトリにもゲームの JS にも書き込みません。
-4. 対応する Firestore ルールを確認後、中継の有効化が承認されたら `TURN_ENABLED = "true"` にして再デプロイします。`coop-net.js` の `relayEndpoint` に管理下の Worker の完全な HTTPS URL を設定します。末尾は `/ice` とし、クエリやフラグメントは追加しません。
-5. 限定した招待で、直接接続に成功したときは発行が 0 件、接続失敗後は当該の 2 端末だけ中継されることを確認します。外部への本番反映は、この検証が済んでから行います。
+[Realtime の無料枠](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) は TURN と SFU で月間合計 1,000 GB です。この Worker は、対象アカウントの全 TURN キーと全 SFU アプリの送信量を合計して **900 GB（900,000,000,000 バイト）以上** で発行を止めます。集計対象は今日を含む直近 32 日分（UTC）です。請求日のずれに備えて月初にも前月分を含めるため、停止期間が請求月をまたぐことがあります。
 
-停止する場合は Worker の `TURN_ENABLED` を `"false"` に戻して再デプロイし、ゲームの `relayEndpoint` を空文字列に戻します。発行済みの認証情報は有効期限まで使える場合があります。
+- 全拠点で 1 個の SQLite 版 Durable Object を共有します。最初の発行前に集計し、認証情報が有効な間は新規の参加がなくても[アラーム](https://developers.cloudflare.com/durable-objects/api/alarms/)で約 45 秒ごとに再確認します。
+- 上限到達、集計の失敗や欠落、手動停止時には、この Worker が発行した有効な認証情報を[取り消します](https://developers.cloudflare.com/realtime/turn/generate-credentials/#revoke-credentials)。取り消しの失敗時は約 10 秒後に再試行します。ほかのサービスの認証情報には触れません。
+- 上限到達後は UTC 翌日以降の再集計で 900 GB 未満になるまで停止します。集計失敗時は 45 秒後以降に再確認します。取り消し待ちがある間は発行しません。
+- 発行枠は全体で同時に 36 件です。[Worker のリクエスト制限](https://developers.cloudflare.com/workers/platform/limits/) 内でまとめて取り消せるようにします。発行ごとに短期ユーザー名と期限だけを停止判定とともに保管し、期限後の確認で削除します。ゲームの名前、IP、招待コード、パスワードは記録しません。
+- [分析値](https://developers.cloudflare.com/analytics/graphql-api/) は概算で、[反映の遅れ](https://developers.cloudflare.com/realtime/turn/faq/) や API 障害、実行環境の制限があります。**超過料金がゼロになる保証はありません。** 他アプリの利用量、Workers と Firestore の利用枠も別途確認してください。
+
+## 設定と確認
+
+1. `wrangler.example.toml` をローカルの `wrangler.toml` に複製し、`CF_ACCOUNT_ID` に TURN と同じ Cloudflare アカウントの ID を指定します。Worker 名、2 つの `namespace_id` の重複を避けます。[回数制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) は拠点ごとの目安で、1 分間に IP ごとに 24 回、部屋の同じ席につき 6 回です。
+2. このディレクトリで `npx wrangler deploy --dry-run` を確認し、`TURN_ENABLED = "false"` のまま `npx wrangler deploy` を実行します。
+3. 専用の TURN キー ID とシークレットを `TURN_KEY_ID` と `TURN_KEY_API_TOKEN` に登録します。同じアカウントだけに限定した [Account Analytics の読み取り用トークン](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/) を `CF_ANALYTICS_TOKEN` に登録します。それぞれ [Wrangler の secret put](https://developers.cloudflare.com/workers/configuration/secrets/) を使用し、秘密値をコマンド引数やリポジトリに含めません。
+4. 本番アカウントで `usage.mjs` の `readUsage` が 32 日分を返し、管理画面と整合することを確認します。集計権限や保持期間にエラーがあれば有効化を保留します。
+5. Firestore ルールを確認し、`TURN_ENABLED = "true"` にして再デプロイします。ゲームの `coop-net.js` の `relayEndpoint` に Worker の HTTPS URL（末尾は `/ice`）を設定します。限定した招待で直接接続時の発行が 0 件、直接接続失敗時に対象の 2 端末だけが中継されることを確認してからゲームを公開します。
+
+緊急停止時は `TURN_ENABLED` を `"false"` に戻して再デプロイし、ゲームの `relayEndpoint` を空文字列に戻します。アラームによる取り消しが終わるまで Worker や鍵を削除しないでください。

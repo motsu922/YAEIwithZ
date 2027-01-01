@@ -72,7 +72,7 @@ YAEIの野営地にゾンビが現れる、1人用のリアルタイム3Dサバ�
 - 初期設定の `relayEndpoint` は空です。この状態では中継サービスへの問い合わせも中継料金も発生しません。外部サービスの契約、課金、有効化の前にオーナーへ確認します。
 - 有効化後もまず直接接続します。双方が対応し、ホストが応答してもデータチャネルを開けなかった組だけ、同じルームの同じ席で1回だけ TURN 中継を試します。通常の招待・ランダム参加・途中参加に共通です。ゲーム中の切断からの自動復帰には対応していません。
 - 満員、重複参加、無効な招待、ホストの応答なしの場合は中継しません。最初の直接接続で接続相手にIPアドレスが伝わる場合があります。
-- [中継用 Worker と設定方法](dev/turn-service/README.md) に発行条件と停止方法をまとめています。ゲームには長期鍵を含めません。
+- [中継用 Worker と設定方法](dev/turn-service/README.md) に発行条件と停止方法をまとめています。有効化後はアカウントの TURN と SFU の直近 32 日分が合計 900 GB に達した場合や、集計に失敗した場合に中継を停止します。ゲームには長期鍵を含めません。
 
 ### 協力ランキング
 
@@ -182,7 +182,7 @@ node dev/local.cjs coop-play --rtc --dropin
 node dev/local.cjs coop-play --rtc --background --two
 node dev/local.cjs coop-play --rtc --relay
 node dev/turn-loopback.cjs
-node --test dev/turn-service/worker.test.mjs
+node --test dev/turn-service/*.test.mjs
 node dev/team-rules.cjs
 node dev/team-rank.cjs
 node dev/team-rank.cjs --webkit

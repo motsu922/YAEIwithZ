@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import worker from './worker.mjs'
+import worker,{TurnQuota} from './worker.mjs'
 
 const root='projects/yaei-wild-camp-922/databases/(default)/documents'
 const room='a'.repeat(32),path=root+'/zRooms/'+room+'/status/relay2'
@@ -25,8 +25,20 @@ function fixture(t){
  }
  const limiter=items=>({limit:async({key})=>{items.push(key);return {success:true}}})
  const env={TURN_ENABLED:'true',TURN_KEY_ID:'unit-test',TURN_KEY_API_TOKEN:'dummy-token',
+  CF_ACCOUNT_ID:'f'.repeat(32),CF_ANALYTICS_TOKEN:'dummy-analytics',
   IP_LIMIT:limiter(ips),SEAT_LIMIT:limiter(seats)}
+ const entries=new Map()
+ const storage={
+  async get(key){return structuredClone(entries.get(key))},
+  async put(key,value){entries.set(key,structuredClone(value))},
+  async setAlarm(ms){entries.set('alarm',ms)}
+ }
+ const quota=new TurnQuota({storage},env)
+ env.RELAY_QUOTA={idFromName:name=>name,get:()=>({fetch:(url,init)=>quota.fetch(new Request(url,init))})}
+ const account=Object.fromEntries([0,7,14,21,28].flatMap(n=>[['turn'+n,[]],['sfu'+n,[]]]))
+ upstream.analytics=()=>Response.json({data:{viewer:{accounts:[account]}}})
  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  if(url==='https://api.cloudflare.com/client/v4/graphql')return upstream.analytics(opts)
   calls.push({url,...opts})
   return url.includes(':batchGet')?upstream.membership(opts):upstream.issue(opts)
  })
@@ -72,7 +84,7 @@ test('issues 600-second credentials only after the exact authenticated seat chec
  const [check,turn]=calls
  for(const c of calls){
   assert.equal(c.method,'POST')
-  assert.equal(c.redirect,'error')
+  assert.equal(c.redirect,'manual')
   assert.equal(c.cache,'no-store')
   assert(c.signal instanceof AbortSignal)
  }
@@ -101,6 +113,16 @@ test('inactive service, missing secrets and missing bindings are closed',async t
  env.TURN_KEY_ID='../../do-not-use'
  assert.equal((await send()).status,503)
  assert.equal(calls.length,0)
+})
+
+test('no credentials or upstream details escape during a quota or analytics outage',async t=>{
+ const {send,calls,env,upstream}=fixture(t)
+ upstream.analytics=()=>Response.json({errors:[{message:'private'}]})
+ assert.equal((await send()).status,503)
+ env.RELAY_QUOTA.get=()=>({fetch:async()=>new Response('sensitive reason',{status:429})})
+ assert.equal((await send()).status,429)
+ assert.equal(calls.length,2)
+ assert(calls.every(c=>c.url.includes(':batchGet')))
 })
 
 test('malformed, oversized or anonymous-without-token requests cannot reach Firestore',async t=>{

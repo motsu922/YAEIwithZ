@@ -1,0 +1,89 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readUsage} from './usage.mjs'
+
+const env={CF_ACCOUNT_ID:'0123456789abcdef'.repeat(2),CF_ANALYTICS_TOKEN:'dummy-test-only'}
+const unavailable={message:'Realtime usage unavailable'}
+const aliases=['turn0','sfu0','turn7','sfu7','turn14','sfu14','turn21','sfu21','turn28','sfu28']
+const blank=()=>Object.fromEntries(aliases.map(k=>[k,[]]))
+const row=egressBytes=>[{sum:{egressBytes}}]
+const payload=(...accounts)=>({data:{viewer:{accounts}}})
+
+test('fixed authenticated endpoint, no key restrictions, sums TURN and SFU over all 32 UTC dates',async t=>{
+ let query
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(url,'https://api.cloudflare.com/client/v4/graphql')
+  assert.equal(options.method,'POST')
+  assert.equal(options.redirect,'manual')
+  assert.equal(options.cache,'no-store')
+  assert.ok(options.signal instanceof AbortSignal)
+  assert.equal(options.headers.Authorization,'Bearer '+env.CF_ANALYTICS_TOKEN)
+  const body=JSON.parse(options.body)
+  assert.deepEqual(body.variables,{accountTag:env.CF_ACCOUNT_ID})
+  query=body.query
+  return Response.json(payload(Object.fromEntries(aliases.map((k,i)=>[k,row(100000000000+i)]))))
+ })
+ const now=Date.parse('2024-03-01T00:00:01+09:00')
+ assert.equal(await readUsage(env,now),1000000000045)
+ assert.doesNotMatch(query,/keyId|username|appId|dimensions|dummy-test-only/)
+ const windows=[['2024-01-29','2024-02-04'],['2024-02-05','2024-02-11'],['2024-02-12','2024-02-18'],
+  ['2024-02-19','2024-02-25'],['2024-02-26','2024-02-29']]
+ for(const [prefix,node] of [['turn','callsTurnUsageAdaptiveGroups'],['sfu','callsUsageAdaptiveGroups']]){
+  const lines=query.split('\n').filter(x=>x.includes(node))
+  assert.equal(lines.length,5)
+  windows.forEach(([start,end],i)=>assert.equal(lines[i].trim(),
+   `${prefix}${7*i}: ${node}(limit: 1, filter: {date_geq: "${start}", date_leq: "${end}"}) { sum { egressBytes } }`))
+ }
+})
+
+test('new year does not erase usage. Explicit empty windows and zero totals are valid',async t=>{
+ const account=blank()
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  const {query}=JSON.parse(options.body)
+  assert.match(query,/date_geq: "2026-12-01"/)
+  assert.match(query,/date_leq: "2027-01-01"/)
+  return Response.json({...payload(account),errors:null})
+ })
+ const read=()=>readUsage(env,Date.UTC(2027,0,1,23,59,59))
+ assert.equal(await read(),0)
+ account.sfu28=row(0)
+ account.turn7=row(132)
+ assert.equal(await read(),132)
+})
+
+test('malformed credentials and timestamps fail before any network request',async t=>{
+ const mock=t.mock.method(globalThis,'fetch',()=>{throw Error('Unexpected request')})
+ for(const e of [null,{}, {...env,CF_ACCOUNT_ID:'invalid'},{...env,CF_ANALYTICS_TOKEN:''},{...env,CF_ANALYTICS_TOKEN:'bad\rvalue'}]){
+  await assert.rejects(readUsage(e),unavailable)
+ }
+ for(const time of [NaN,Infinity,null,-1])await assert.rejects(readUsage(env,time),unavailable)
+ assert.equal(mock.mock.callCount(),0)
+})
+
+test('no partial results, absent accounts, nulls, wrong units, unsafe or negative totals',async t=>{
+ let report
+ t.mock.method(globalThis,'fetch',async()=>Response.json(report))
+ for(report of [null,{},payload(),payload(null),payload(blank(),blank()),payload({}),
+  {...payload(blank()),errors:[{message:'denied'}]}, {...payload(blank()),errors:'invalid'},
+  {...payload(blank()),success:false}, {...payload(blank()),error:'denied'},
+  payload({...blank(),turn7:row(Number.MAX_SAFE_INTEGER),sfu21:row(1)})]){
+  await assert.rejects(readUsage(env),unavailable)
+ }
+ for(const key of aliases){
+  for(const rows of [undefined,null,{},[null],[{}],[{sum:null}],[{sum:{}}],[...row(1),...row(2)],
+   row('42'),row(null),row(-1),row(2.5),row(2**53)]){
+   report=payload({...blank(),[key]:rows})
+   await assert.rejects(readUsage(env),unavailable)
+  }
+ }
+})
+
+test('HTTP errors, redirects, timeouts and invalid JSON never escape as zero or sensitive messages',async t=>{
+ let reply
+ t.mock.method(globalThis,'fetch',async()=>reply())
+ for(reply of [
+  ...[206,302,401,403,429,500].map(status=>()=>Response.json(payload(blank()),{status})),
+  ()=>({status:200,redirected:true,json:async()=>payload(blank())}),
+  ()=>new Response('invalid'),()=>{throw Error(env.CF_ANALYTICS_TOKEN)}
+ ])await assert.rejects(readUsage(env),unavailable)
+})

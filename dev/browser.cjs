@@ -58,7 +58,8 @@ const {chromium,webkit}=require('playwright'),path=require('node:path'),assert=r
   await p.evaluate(()=>{window.testSession.t=179.95})
   await p.waitForSelector('[data-mode=win]');await p.waitForTimeout(4300);await shot('win')
   await touch('#home');await p.waitForSelector('[data-mode=intro]')
-  assert.equal(await p.evaluate(()=>localStorage.getItem('yaeiwithz.v1.wins')),'1')
+  assert.equal(await p.evaluate(()=>localStorage.getItem('yaeiwithz.v1.wins')),'0')
+  assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('yaeiwithz.v2.best')).cleared),1)
   assert.deepEqual(err,[]);console.log('OK night combat, death, retry, dawn, saved record');return
  }
  await touch('#help');await p.waitForSelector('dialog[open]');await touch('#go')

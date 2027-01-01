@@ -118,7 +118,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
 }
 {
   const g = start(), {p} = g
-  const targets = [.31, .62, .93].map((a, i) =>
+  const targets = [.012, .62, .93].map((a, i) =>
     g.spawn('walker', p.x + (10 - 2*i)*Math.sin(a), p.z + (10 - 2*i)*Math.cos(a)))
   g.action('swap')
   const ammo = p.ammo
@@ -149,7 +149,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   assert.equal(g.crafting.kind,'stake')
   const {x,z,a}=p
   g.action('swap');g.action('dodge');g.action('heal')
-  frames(g,149,{x:1,z:1,sprint:true,attack:true})
+  frames(g,g.crafting.duration*60-1,{x:1,z:1,sprint:true,attack:true})
   assert.deepEqual([p.x,p.z,p.a,p.gun,p.roll,p.swing],[x,z,a,false,0,0])
   assert.equal(g.traps.length,0)
   g.tick(dt)
@@ -183,7 +183,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   assert.equal(p.vine,2)
   g.action('trap',null,'net')
   assert.equal(p.vine,0)
-  frames(g,210)
+  frames(g,g.crafting.duration*60)
   const t=g.traps[0]
   const e=g.spawn('runner',t.x,t.z)
   frames(g,240);assert.equal(e.speed,0);assert.equal(p.hp,100)
@@ -193,7 +193,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   const g=start(),p=g.p
   Object.assign(p,{wood:2,vine:1})
   g.action('trap',null,'logfall')
-  frames(g,300)
+  frames(g,g.crafting.duration*60)
   const t=g.traps[0]
   g.spawn('brute',t.x,t.z);g.spawn('runner',t.x+2,t.z)
   frames(g,2);assert.equal(g.kills,2)

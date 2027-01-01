@@ -36,8 +36,18 @@ const setup=async page=>{
 }
 async function layout(page,touch){
  const problems=[]
- for(const [name,width,height,top=0,bottom=0,side=0] of touch?sizes:[['desk',1240,720]]){
+ // The simulation clock is paused, but the browser delivers native resize
+ // separately. Measure only after the game's listener has refitted the HUD.
+ await page.evaluate(()=>{
+  const sized=()=>{window.hudSize=innerWidth+'x'+innerHeight}
+  sized();addEventListener('resize',sized)
+ })
+ async function resize(width,height){
   await page.setViewportSize({width,height})
+  await page.waitForFunction(size=>window.hudSize===size,width+'x'+height,{polling:30,timeout:4000})
+ }
+ for(const [name,width,height,top=0,bottom=0,side=0] of touch?sizes:[['desk',1240,720]]){
+  await resize(width,height)
   await page.evaluate(insets=>{
    const css=document.documentElement.style
    for(const [prop,px] of Object.entries(insets))css.setProperty('--'+prop,px?px+'px':'')
@@ -97,7 +107,7 @@ async function layout(page,touch){
  }
  if(touch){
   await page.evaluate(()=>{for(const prop of ['top','bottom','safeL','safeR'])document.documentElement.style.removeProperty('--'+prop)})
-  await page.setViewportSize({width:390,height:844})
+  await resize(390,844)
   await page.clock.fastForward(120)
  }
  assert.deepEqual(problems,[])
@@ -138,12 +148,19 @@ async function interactions(page,touch){
  await advance(page,200)
  assert(await page.evaluate(()=>live.holding?.key==='trap'&&live.crafting?.kind==='stake'))
  const from=await center('trap')
+ const charge=await page.evaluate(()=>live.holding.progress)
  await pointer.move({...from,x:from.x+18})
+ await advance(page,100)
+ assert(await page.evaluate(before=>live.holding?.progress>before,charge),'18px of movement inside the trap button must keep charging')
+ assert(await page.locator('#building').isVisible())
+ await pointer.move(await center('cook'))
  await advance(page,100)
  await idle()
  await pointer.move(from)
+ await advance(page,100)
+ await idle()
  await pointer.up()
- assert.deepEqual(await state(page),initial,'Sliding out and back must cancel without loss')
+ assert.deepEqual(await state(page),initial,'Swiping to another button and back must cancel without loss')
  for(const input of touch?[pointer]:[pointer,keyboard]){
   await setup(page)
   for(const action of tools){
@@ -160,6 +177,10 @@ async function interactions(page,touch){
    await page.evaluate(()=>{live.enemies.length=0})
    const before=await state(page)
    await input.down(action)
+   if(input===pointer){
+    const pt=await center(action)
+    await pointer.move({...pt,y:pt.y-18})
+   }
    await advance(page,duration[action]-130)
    assert.deepEqual(await state(page),before,'Charged before completion: '+action)
    const pending=await page.evaluate(()=>live.holding)

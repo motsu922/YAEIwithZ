@@ -176,6 +176,51 @@ async function test(page){
   'Explicit field tap must still shoot right while moving left')
  await send('end',17)
  await send('end',15)
+
+ // A trap takes 3.2 seconds. Give a thumb near the edge room to move
+ // while a second finger steers and the browser toolbar shifts the HUD.
+ await page.evaluate(()=>{
+  live.enemies.length=0
+  Object.assign(live.p,{x:0,z:3.1,a:1.4,wood:3,inv:90,work:0,cool:0,swing:0})
+ })
+ await advance(2)
+ const trap=page.locator('[data-act=trap]')
+ const box=await trap.boundingBox()
+ const x=box.x+box.width/2,y=box.y+4
+ const progress=()=>page.evaluate(()=>live.crafting?.progress)
+ // Cancel before the successful hold so the same build site is still free.
+ await send('start',18,'trap')
+ await advance(3)
+ assert(await progress()>0)
+ await send('cancel',18)
+ await advance(28)
+ assert.deepEqual(await page.evaluate(()=>[live.made,live.p.wood,!!live.holding]),[0,3,false],
+  'A real touch cancellation still stops the job without spending timber')
+ await send('start',18,[x,y])
+ await advance(3)
+ const first=await progress()
+ assert(first>0)
+ await send('move',18,[x,box.y-10])
+ await send('start',19,stick)
+ await send('move',19,right)
+ await advance(3)
+ await send('end',19)
+ const second=await progress()
+ assert(second>first,'Minor drift past the rim and another finger must not cancel the trap')
+ await page.setViewportSize({width:390,height:844})
+ await advance(3)
+ const shifted=await trap.boundingBox()
+ assert(shifted.y>y+25)
+ await send('move',18,[x+1,y+1])
+ await advance(2)
+ assert(await progress()>second,'Toolbar movement must not displace the original hold target')
+ await send('move',18,'trap')
+ await advance(13)
+ assert(await progress()>.8,'Following the repositioned button must keep the same charge')
+ assert.equal(await page.evaluate(()=>live.p.wood),3)
+ await advance(8)
+ await send('end',18)
+ assert.deepEqual(await page.evaluate(()=>[live.made,live.p.wood,!!live.holding]),[1,2,false])
 }
 
 async function main(){

@@ -20,7 +20,7 @@ async function inspect(page,stage,fireVisible=true){
     pass:css.pointerEvents==='none'&&!el.contains(document.elementFromPoint(x,y))}
   }
   return {lamp:read('lampMeter'),button:read('lamp'),fire:read('fireMeter'),oil:Math.ceil(live.p.oil),fuel:Math.ceil(live.fire),
-   player:read('staminaMeter'),stamina:Math.ceil(live.p.stamina),lit:live.p.lantern,width:innerWidth}
+   player:read('staminaMeter'),raw:live.p.stamina,stamina:Math.ceil(live.p.stamina),lit:live.p.lantern,width:innerWidth}
  })
  const {lamp,button,fire,player,stamina,oil,fuel,lit,width}=data
  const check=(meter,now,max,label,icon='fire')=>{
@@ -35,14 +35,17 @@ async function inspect(page,stage,fireVisible=true){
  check(lamp,oil,72,'lantern')
  assert(button.visible&&button.fits&&Math.abs(lamp.x-button.x)<=2&&lamp.top>=button.bottom-.5&&lamp.top-button.bottom<=12,
   stage+' fuel must sit below the lantern button '+JSON.stringify({lamp,button}))
- check(player,stamina,100,'stamina','bolt')
- assert(Math.abs(player.x-width/2)<Math.max(50,width*.16),stage+' stamina must stay near player')
- assert(separate(player,lamp)&&separate(player,button),stage+' lantern obscures stamina '+JSON.stringify(data))
+ assert.equal(player.visible,data.raw<100,stage+' overhead stamina visibility at '+data.raw)
+ if(player.visible){
+  check(player,stamina,100,'stamina','bolt')
+  assert(Math.abs(player.x-width/2)<Math.max(50,width*.16),stage+' stamina must stay near player')
+  assert(separate(player,lamp)&&separate(player,button),stage+' lantern obscures stamina '+JSON.stringify(data))
+ }
  if(fireVisible){
   check(fire,fuel,100,'campfire')
-  assert(separate(lamp,fire)&&separate(player,fire),stage+' overlapping meters '+JSON.stringify(data))
+  assert(separate(lamp,fire)&&(!player.visible||separate(player,fire)),stage+' overlapping meters '+JSON.stringify(data))
  }else assert(!fire.visible,'Campfire meter must disappear when the fire leaves the view')
- console.log(stage,{oil,fuel,lit,stamina,playerX:Math.round(player.x),fireX:fireVisible?Math.round(fire.x):'hidden'})
+ console.log(stage,{oil,fuel,lit,stamina,playerX:player.visible?Math.round(player.x):'hidden',fireX:fireVisible?Math.round(fire.x):'hidden'})
  return data
 }
 
@@ -90,7 +93,7 @@ async function main(){
   await checkGlow(true,false,false)
   await page.emulateMedia({reducedMotion:'no-preference'})
   await shot()
-  assert.equal(initial.stamina,100)
+  assert.equal(initial.raw,100)
   await use('[data-act=attack]','KeyJ')
   await advance(1)
   const swing=await inspect(page,'axe swing')
@@ -100,6 +103,16 @@ async function main(){
   const lit=await inspect(page,'burning')
   assert(lit.lit&&lit.oil<initial.oil&&lit.fuel<initial.fuel)
   assert(lit.stamina>swing.stamina,'Resting near the fire must replenish the overhead meter')
+  assert.equal(lit.raw,100,'Recovery should hide the overhead gauge while the lantern is lit')
+  // The HUD rounds 99.99 up to 100, but the gauge must stay until truly full.
+  await page.evaluate(()=>Object.assign(live.p,{stamina:99.99,rest:.5}))
+  await advance(1)
+  const almost=await inspect(page,'almost full')
+  assert.equal(almost.raw,99.99)
+  assert.equal(almost.stamina,100)
+  await page.evaluate(()=>{live.p.rest=0})
+  await advance(1)
+  assert.equal((await inspect(page,'fully recovered')).raw,100)
   await checkGlow(false)
   await use('#lamp','KeyL')
   await advance(2)
@@ -108,9 +121,10 @@ async function main(){
   await advance(2)
   await checkGlow(false)
   // Approach the fire head-on to put the meters on the same vertical axis.
-  await page.evaluate(()=>Object.assign(live.p,{x:live.fireplace.x,z:live.fireplace.z+1.03}))
+  await page.evaluate(()=>Object.assign(live.p,{x:live.fireplace.x,z:live.fireplace.z+1.03,stamina:64,rest:6}))
   await advance(6)
   const close=await inspect(page,'near fire')
+  assert.equal(close.raw,64)
   assert(close.fire.x>initial.fire.x+25,'Fire meter must track the hearth as the camera moves')
   await shot('-close')
   if(phone){
@@ -121,12 +135,12 @@ async function main(){
    for(const [width,height] of [[568,320],[320,480],[320,568],[375,560]]){
     await page.setViewportSize({width,height})
     await advance(3)
-    await inspect(page,width+'x'+height)
+    assert.equal((await inspect(page,width+'x'+height)).raw,64)
     if(width===320&&height===480)await shot('-compact')
    }
    await page.setViewportSize(viewport)
    await advance(3)
-   await inspect(page,'portrait again')
+   assert.equal((await inspect(page,'portrait again')).raw,64)
   }
   await page.evaluate(()=>{live.p.oil=.06;live.fire=.06})
   await advance(2)

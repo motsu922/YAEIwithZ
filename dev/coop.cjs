@@ -42,6 +42,46 @@ test('ammo gifts move one unit per tap without granting the matching gun',()=>{
   assert.deepEqual(b.arsenal,arsenal)
  }
 })
+test('only the finishing player earns each kill, including multiple victims of one grenade',()=>{
+ const {g,team:[a,b]}=field()
+ assert.deepEqual([a.kills,b.kills,g.kills],[0,0,0])
+ g.spawn('walker',1,6)
+ g.action('attack',Math.PI/2)
+ assert.deepEqual([a.kills,b.kills,g.kills],[0,0,0])
+ g.spawn('runner',-1,7)
+ g.select(b);g.action('grenade')
+ assert.deepEqual([a.kills,b.kills,g.kills],[0,2,2])
+})
+test('a delayed trap kill belongs to its builder, not the last player processed',()=>{
+ const {g,time,team:[a,b,c]}=field(3)
+ g.select(b);g.action('trap');g.select(a)
+ time(192)
+ const [trap]=g.traps
+ g.spawn('walker',trap.x,trap.z)
+ time(1)
+ assert.deepEqual([a.kills,b.kills,c.kills,g.kills],[0,1,0,1])
+ g.squad=[a,c]
+ const replacement=g.addMember(b.slot)
+ time(40)
+ g.spawn('walker',trap.x,trap.z)
+ time(1)
+ assert.deepEqual([a.kills,replacement.kills,c.kills,g.kills],[0,0,0,2])
+})
+test('drop-ins keep host kills and a reused seat starts fresh without changing the team total',()=>{
+ const g=start()
+ g.spawn('walker',1,4)
+ g.action('grenade')
+ g.tick(1/60)
+ g.joinSquad([0,1],true)
+ const [host,guest]=g.squad
+ assert.deepEqual([host.kills,guest.kills,g.kills],[1,0,1])
+ g.spawn('runner',-1,5)
+ g.select(guest);g.action('grenade');g.select(host)
+ assert.deepEqual([host.kills,guest.kills,g.kills],[1,1,2])
+ g.squad=[host]
+ const replacement=g.addMember(1)
+ assert.deepEqual([host.kills,replacement.kills,g.kills],[1,0,2])
+})
 test('a shot wounds only the first teammate in its path and never awards a kill',()=>{
  for(const gun of ['pistol','shotgun','rifle']){
   const {g,team:[a,b,c],events}=field(3)
@@ -53,6 +93,7 @@ test('a shot wounds only the first teammate in its path and never awards a kill'
   assert.equal(b.hp,0);assert.equal(b.down,1);assert.equal(b.vaccine,1)
   assert.equal(a.hp,100);assert.equal(c.hp,100)
   assert.equal(g.kills,0)
+  assert.equal(a.kills,0)
   assert.equal(events.filter(e=>e.type==='friendly').length,1)
  }
 })

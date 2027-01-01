@@ -234,7 +234,7 @@ async function main(){
   async function inGame(n){
    await Promise.all(pages.slice(0,n).map((p,id)=>p.waitForFunction(([id,n])=>
     document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
-    document.querySelector('#squadStrip .own')?.textContent===String(id+1),[id,n])))
+    document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
   }
   async function checkPeers(expected){
    if(!rtc)return
@@ -604,6 +604,22 @@ async function main(){
    }
   })
   const follower=pages.at(-1)
+  stage='individual kills'
+  await host.evaluate(()=>{
+   const local=live.p
+   for(const [i,count] of [[0,1],[1,2]]){
+    const p=live.squad[i]
+    live.select(p)
+    for(let j=0;j<count;j++)live.spawn('walker',p.x+j,p.z+1)
+    live.action('grenade')
+   }
+   live.select(local)
+  })
+  await Promise.all(pages.map(p=>p.waitForFunction(n=>{
+   const kills=[...document.querySelectorAll('#squadStrip .squadKills')].map(el=>el.textContent)
+   return document.querySelector('#kills').textContent==='3'&&kills.length===n&&
+    kills.every((count,i)=>count===String(i<2?i+1:0))
+  },size)))
   stage='teammate ammunition'
   await Promise.all(pages.map(p=>p.waitForFunction(n=>
    document.querySelectorAll('#squadStrip .squadAmmo').length===n-1&&!document.querySelector('#squadStrip .own .squadAmmo'),size)))
@@ -719,6 +735,8 @@ async function main(){
   for(const page of pages){
    assert.equal(await page.innerText('#squadTitle'),'生還')
    assert.equal(await page.innerText('#squadResult'),result)
+   assert.deepEqual(await page.locator('#squadTallies .squadKills').allTextContents(),['1','2','0','0'].slice(0,size))
+   assert.equal(await page.locator('#squadTallies .own').count(),1)
    assert.deepEqual(await page.evaluate(()=>[endCount,rankCalls,localStorage.getItem('yaeiwithz.v2.best')]),[1,0,null])
    assert.equal(await page.evaluate(()=>opens.at(-1)),'public')
    if(rtc)assert(await page.evaluate(()=>rtcCount>0),'WebRTC peer missing')

@@ -45,7 +45,7 @@ const ZSquad=(()=>{
  function snapshot(g,events,acks){
   return {
    type:'state',t:g.t,fire:g.fire,night:g.night,kills:g.kills,result:g.result,
-   players:g.squad.map(m=>[...pack(member,m),m.arsenal,m.holding?pack(task,m.holding):null,acks[m.slot]||0]),
+   players:g.squad.map(m=>[...pack(member,m),m.arsenal,m.holding?pack(task,m.holding):null,acks[m.slot]||0,m.kills]),
    enemies:g.enemies.map(e=>[...pack(infected,e),!!e.wallTarget]),
    items:g.items.map(i=>pack(item,i)),traps:g.traps.map(o=>pack(site,o)),
    cover:g.breakables.flatMap((b,i)=>b.hp===b.max?[]:[[i,b.hp,b.broken,b.flash]]),
@@ -358,7 +358,9 @@ const ZSquad=(()=>{
     check(slotId(state.slot))
     const player=g.squad.find(m=>m.slot===state.slot)||g.addMember(state.slot)
     pose(player,state)
-    const [arsenal,job,ack]=line.slice(member.length)
+    // Appended after the action acknowledgement so older clients keep their offsets.
+    const [arsenal,job,ack,kills]=line.slice(member.length)
+    player.kills=Number.isSafeInteger(kills)&&kills>=0&&kills<=g.kills?kills:null
     check(bounded(arsenal,4).every(w=>weapons.includes(w)))
     player.arsenal=arsenal
     if(player!==me||ack>=serial||!player.hp||data.wait||away){
@@ -490,7 +492,7 @@ const ZSquad=(()=>{
    conn.lock()
    const cleared=Number(game.result==='win'),kills=game.kills
    const seconds=Math.min(ZGame.DAY,Math.floor(game.t))
-   ui.finish(!!cleared,kills,seconds)
+   ui.finish(!!cleared,kills,seconds,game.squad,conn.slot)
    ZTeamRank.finish({id:matchId,score:seconds*10+100*kills+2500*cleared,seconds,kills,cleared,size:peak},conn.slot===0)
   }
   ui.init({connect,start,give,revive,leave,solo,stopDrop,refresh:()=>conn?.refresh?.(),accepting:()=>!!(waiting&&game)})

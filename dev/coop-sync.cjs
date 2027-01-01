@@ -155,6 +155,23 @@ test('guest ammo gifts update both inventories on both peers exactly once',async
  }
 })
 
+test('individual and team kill counts agree across both peers after a guest attack',async()=>{
+ const {host,guest,step}=await pair()
+ step(30)
+ host.game.spawn('walker',1,4)
+ host.game.action('grenade')
+ host.game.spawn('runner',-1,5)
+ host.game.spawn('walker',1,6)
+ guest.game.action('grenade')
+ step(30)
+ for(const {game} of [host,guest]){
+  const [a,b]=game.squad
+  assert.deepEqual([a.kills,b.kills,game.kills],[1,2,3])
+ }
+ assert.equal(host.self.kills,1)
+ assert.equal(guest.self.kills,2)
+})
+
 test('fire goes out and can be relit for all peers even with team lanterns on',async()=>{
  const {host,guest,step}=await pair()
  step(30)

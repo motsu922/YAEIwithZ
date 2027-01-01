@@ -4,6 +4,8 @@ const ZSquadUI=(()=>{
  const $=selector=>document.querySelector(selector)
  const slots=[0,1,2,3],colors=['#ffcf67','#58e9d3','#79beff','#ef98f3']
  const words={
+  teamKills:'チーム撃破数|Team kills|团队击杀|팀 처치 수|ทีมกำจัดได้|Abates da equipe|Bajas del equipo',
+  departed:'退出者|Left|已离开|이탈|ออกแล้ว|Saíram|Salieron',
   waitingCount:'待機中 {n}人|{n} waiting|{n} 人等待中|{n}명 대기 중|รออยู่ {n} คน|{n} na espera|{n} en espera',
   renderFailed:'画面を更新できませんでした。ゲームを再読み込みして、再度合流してください。|The game could not redraw. Reload and rejoin.|游戏画面更新失败，请刷新后重新加入。|화면을 갱신하지 못했습니다. 새로고침한 뒤 다시 참여하세요.|อัปเดตภาพเกมไม่ได้ โปรดโหลดใหม่แล้วเข้าร่วมอีกครั้ง|A imagem parou de atualizar. Recarregue o jogo e entre novamente.|El juego no pudo actualizar la imagen. Vuelve a cargarlo y únete de nuevo.',
   syncLost:'同期が途切れました。もう一度合流してください。|Sync lost. Please rejoin.|同步中断，请重新加入。|동기화가 끊겼습니다. 다시 참가하세요.|การซิงค์ขาดหาย โปรดเข้าร่วมอีกครั้ง|Sincronização perdida. Entre novamente.|Se perdió la sincronización. Vuelve a entrar.',
@@ -250,7 +252,8 @@ const ZSquadUI=(()=>{
     <div class="squadActions"><button id="squadStay" data-squad="back"></button><button id="squadExit" data-squad="leave"></button></div>
    </section>
    <section id="squadResult" hidden>
-    <div><span data-squad="kills"></span><b></b><span data-squad="time"></span><b></b></div>
+    <div><span data-squad="teamKills"></span><b></b><span data-squad="time"></span><b></b></div>
+    <ol id="squadTallies" hidden></ol>
     <button class="primary" id="squadHome" data-squad="home"></button>
    </section>`
   document.body.append(box)
@@ -417,6 +420,14 @@ const ZSquadUI=(()=>{
   el.append(ammo)
   el.title+=' · '+[name(weapon),tr('ammoTotal')+' '+total,...firearms.map(id=>name(id)+' '+stock(id))].join(' · ')
  }
+ function killCount(n){
+  const row=document.createElement('small')
+  row.className='squadKills'
+  const icon=$('#status [data-icon="kills"] svg').cloneNode(true)
+  row.append(icon,String(n))
+  row.setAttribute('aria-label',tr('kills')+' '+n)
+  return row
+ }
  function hud(players,me,syncing=false,waitSeconds=0){
   if(!api||phase!=='playing'&&phase!=='squadConfirm')return
   const seconds=syncing?Math.max(0,Math.ceil(waitSeconds)):-1
@@ -439,14 +450,14 @@ const ZSquadUI=(()=>{
   }
   const status=seats.map((p,i)=>!p?'-':p.feral?'f':p.down?'d'+Math.ceil(p.turn||0)+'/'+pct(p):
    i===me||p.hp<=0?p.hp:[p.hp,p.weapon,p.ammo,p.shells,p.rounds].join('/'))
-  const next=[me,ZLang.code,...status,
+  const next=[me,ZLang.code,...status,...seats.map(m=>m?.kills),
    friend?.slot,fallen?.slot,reach.toFixed(1),self?.vaccine,self?.reviving,self?.wood,self?.meal,self?.kit,
    self?.ammo,self?.shells,self?.rounds].join('|')
   if(next===last)return
   last=next;slot=me
   for(const i of slots){
    const el=strip.children[i],p=seats[i],down=p?.down>0,v=Math.ceil(p?.hp??-1)
-   const stamp=ZLang.code+'|'+(i===me)+'|'+status[i]
+   const stamp=ZLang.code+'|'+(i===me)+'|'+status[i]+'|'+p?.kills
    if(el.dataset.stamp===stamp)continue
    el.dataset.stamp=stamp
    const state=down?stateOf(p)+(p.rescue?' · '+pct(p)+'%':''):v<0?tr('offline'):!v?tr('dead'):'HP '+v
@@ -455,6 +466,13 @@ const ZSquadUI=(()=>{
    el.className=(i===me?'own ':'')+(p?.feral?'feral':down?'down':v<0?'offline':v===0?'dead':'')
    el.title=(i===me?tr('you')+' · ':'')+(i+1)+' · '+state
    if(i!==me&&v>0&&!down&&!p.feral)showAmmo(el,p)
+   if(p?.kills!=null){
+    const row=killCount(p.kills)
+    if(p.kills>Number(el.dataset.kills))row.classList.add('earned')
+    el.dataset.kills=p.kills
+    el.append(row)
+    el.title+=' · '+tr('kills')+' '+p.kills
+   }else delete el.dataset.kills
    el.setAttribute('aria-label',el.title)
   }
   watch.hidden=self?.hp>0
@@ -497,13 +515,30 @@ const ZSquadUI=(()=>{
   sync.hidden=watch.hidden=strip.hidden=leave.hidden=aid.hidden=trade.hidden=true
   toggleGive(false)
  }
- function finish(won,kills,seconds){
+ function finish(won,kills,seconds,players=[],me){
   if(!api)return
   hideHud()
   show('squadResult',won?'win':'lost')
   const [n,t]=$('#squadResult').querySelectorAll('b')
   n.textContent=kills
   t.textContent=Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0')
+  const list=$('#squadTallies')
+  list.replaceChildren()
+  list.hidden=!players.length||players.some(m=>m.kills==null)
+  if(list.hidden)return
+  function tally(name,count,i){
+   const li=document.createElement('li')
+   li.style.setProperty('--seat',colors[i]||'#bed0d0')
+   if(i===me){li.className='own';li.setAttribute('aria-current','true')}
+   li.append(name,killCount(count))
+   list.append(li)
+  }
+  let rest=kills
+  for(const m of players.slice().sort((a,b)=>a.slot-b.slot)){
+   tally('P'+(m.slot+1),m.kills,m.slot)
+   rest-=m.kills
+  }
+  if(rest>0)tally(tr('departed'),rest)
  }
  function error(key='connect'){
   if(!api)return

@@ -118,7 +118,7 @@ const ZGame=(()=>{
   const rng=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
   let id=0,next=5+4*grace,wave=0,stainId=0
   const trail=[]
-  let p={x:.3,z:3.1,r:.36,a:Math.PI,hp:100,stamina:100,food:78,wood:1,meal:0,kit:1,ammo:7,
+  let p={x:.3,z:3.1,kills:0,r:.36,a:Math.PI,hp:100,stamina:100,food:78,wood:1,meal:0,kit:1,ammo:7,
    speed:0,gun:false,swing:0,cool:0,roll:0,hurt:0,inv:0,work:0,rest:0,dripIn:0,bandaged:false,
    settled:0,focusId:null,onTarget:false,
    get bleeding(){return this.hp>0&&this.hp<100&&!this.bandaged}}
@@ -176,6 +176,9 @@ const ZGame=(()=>{
    g.traps=prior.traps.map(o=>({...o,id:++id,cd:0}))
    g.fire=max(54,prior.fire)
   }
+  // The same seat can be occupied by someone else later in the night.
+  // Track the actual builder locally without putting players on the wire with traps.
+  const trapOwners=new WeakMap()
   const inheritedTraps=g.traps.length
   let missedDodge=-Infinity
   const send=(type,data={})=>event(g.squad?{type,slot:p.slot,...data}:{type,...data})
@@ -474,14 +477,14 @@ const ZGame=(()=>{
     p.onRoot=onRoot
    }
   }
-  function strike(e,n,a,force,ranged=false){
+  function strike(e,n,a,force,ranged=false,owner=p){
    if(e.dead)return
    e.hp-=n;e.hurt=.27;e.stun=max(e.stun,e.kind==='brute'?.08:.32)
    if(e.kind!=='brute')e.windup=0
    send('hit',{x:e.x,y:e.y,z:e.z,a,kind:e.kind,fatal:e.hp<=0,ranged})
    move(e,sin(a)*force,cos(a)*force)
    if(e.hp<=0){
-    e.dead=.001;e.speed=e.windup=0;g.kills++
+    e.dead=.001;e.speed=e.windup=0;g.kills++;owner.kills++
     if(rng()<.18)add(rng()<.7?'ammo':'kit',e.x,e.z)
    }
   }
@@ -637,7 +640,7 @@ const ZGame=(()=>{
    // if the same finger or key stays down after the bar fills.
    job.progress=1;g.holding=null
    if(job.key==='trap'){
-    p.wood--;g.traps.push(job);g.made++
+    p.wood--;trapOwners.set(job,p);g.traps.push(job);g.made++
     send('build');note('杭の罠 を設置した')
    }else if(job.key==='cook'){
     p.meal--;p.food=min(100,p.food+65);p.hp=min(100,p.hp+22);g.meals++
@@ -654,7 +657,8 @@ const ZGame=(()=>{
     if(trap.cd)continue
     const target=g.enemies.find(e=>!e.dead&&e.y<.65&&dist(e,trap)<1.12&&!wallOn(trap,e))
     if(!target)continue
-    trap.hp--;trap.cd=.64;strike(target,70,angle(trap,target),1.1)
+    trap.hp--;trap.cd=.64
+    strike(target,70,angle(trap,target),1.1,false,trapOwners.get(trap)||g.squad?.[0]||p)
    }
    g.traps=g.traps.filter(v=>v.hp>0)
   }

@@ -1,4 +1,4 @@
-// node dev/local.cjs coop-play [--two] [--rtc] [--dropin]
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay]
 // Default transport is BroadcastChannel. --rtc uses real data channels,
 // anonymous emulator identities and local Firestore rules on port 18533.
 // All public network requests are blocked in both modes.
@@ -9,6 +9,8 @@ const url=new URL(process.argv[2]),size=process.argv.includes('--two')?2:4
 assert.equal(url.origin,'http://127.0.0.1:'+url.port)
 const privateCode='1'.repeat(32)
 const rtc=process.argv.includes('--rtc')
+const relayTest=process.argv.includes('--relay')
+assert(!relayTest||rtc,'Relay test requires --rtc')
 const background=process.argv.includes('--background')
 assert(!background||rtc,'Background test needs a local RTC server')
 const dropin=process.argv.includes('--dropin')
@@ -29,7 +31,7 @@ function localConnection(){
  window.createZScores=()=>({...factory(),session:async()=>window.fakeSession})
 }
 
-async function setupRTC(page){
+async function setupRTC(page,relay){
  const identity=fakeSession()
  let requests=0
  await page.exposeFunction('localSignal',async(url,method,headers,body)=>{
@@ -51,20 +53,45 @@ async function setupRTC(page){
    body:body?.replaceAll('yaei-wild-camp-922','demo-yaei-z')})
   return {status:r.status,body:await r.text()}
  })
- await page.addInitScript(({app,identity})=>{
+ await page.addInitScript(({app,identity,localServers})=>{
   window.fakeSession=identity
   const RTC=window.RTCPeerConnection,original=window.fetch
   window.RTCPeerConnection=class extends RTC{
-   constructor(){super({iceServers:[]});window.rtcCount++}
+   constructor(config){
+    const relay=config.iceTransportPolicy==='relay'
+    if(relay&&(!localServers||config.iceServers[0]?.urls[0]!=='turn:turn.cloudflare.com:3478?transport=udp'))throw Error('Bad relay config')
+    super(relay?{iceServers:localServers,iceTransportPolicy:'relay'}:{iceServers:[]})
+    this.usingRelay=relay
+    window.rtcCount++
+   }
+   async setRemoteDescription(desc){
+    if(!this.usingRelay&&desc.type==='answer'&&window.breakDirect){
+     // Simulate the observed failure after a valid answer, before open.
+     window.breakDirect=false
+     Object.defineProperty(this,'connectionState',{value:'failed'})
+     this.onconnectionstatechange()
+     return
+    }
+    return super.setRemoteDescription(desc)
+   }
   }
-  window.rtcCount=0
+  window.rtcCount=0;window.relayRequests=0
   window.fetch=async(url,options)=>{
+   if(localServers&&url==='https://relay.invalid/ice'){
+    if(window.rejectRelay){window.rejectRelay=false;return new Response('{}',{status:503})}
+    const {room,slot}=JSON.parse(options.body)
+    const path=app.slice(app.indexOf('projects/'))+'/zRooms/'+room+'/status/relay'+slot
+    const r=await window.localSignal(app+':batchGet','POST',options.headers,JSON.stringify({documents:[path]}))
+    if(r.status!==200||JSON.parse(r.body)[0].missing!==path.replace('yaei-wild-camp-922','demo-yaei-z'))throw Error('Not authorized')
+    window.relayRequests++
+    return Response.json({iceServers:[{urls:['turn:turn.cloudflare.com:3478?transport=udp'],username:'guest',credential:'temporary'}]})
+   }
    if(typeof url!=='string'||!url.startsWith(app))return original(url,options)
    const {method,headers,body}=options
    const r=await window.localSignal(url,method,headers,body)
    return new Response(r.body,{status:r.status})
   }
- },{app,identity})
+ },{app,identity,localServers:relay?.iceServers})
  return ()=>requests
 }
 
@@ -118,6 +145,7 @@ async function main(){
  const browser=await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader',
   '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']})
  const errors=[],pages=[],traffic=[]
+ const relay=relayTest?await require('./turn-loopback.cjs').startRelay():null
  let stage=''
  const shot=(page,id)=>page.screenshot({path:path.join(__dirname,'phone-coop-'+id+'.jpg'),quality:90})
  try{
@@ -137,7 +165,9 @@ async function main(){
    if(dest.pathname.endsWith('/coop-net.js')){
     const response=await route.fetch()
     const setup=rtc?localConnection:mockConnection
-    return route.fulfill({response,body:await response.text()+'\n;('+setup.toString()+')()\n'})
+    let code=await response.text()
+    if(relayTest)code=code.replace("const relayEndpoint=''","const relayEndpoint='https://relay.invalid/ice'")
+    return route.fulfill({response,body:code+'\n;('+setup.toString()+')()\n'})
    }
    return route.continue()
   }
@@ -153,7 +183,7 @@ async function main(){
    // Opt-in preferences and previous solo runs must never leak between devices.
    const ctx=(dropin||background)&&slot?await createContext():context
    const page=await ctx.newPage()
-   if(rtc)traffic.push(await setupRTC(page))
+   if(rtc)traffic.push(await setupRTC(page,relay))
    pages.push(page)
    page.on('pageerror',err=>errors.push('Seat '+slot+' '+err.message))
    await page.addInitScript(id=>{
@@ -326,7 +356,15 @@ async function main(){
   const guest=await open(1,invitation)
   await guest.waitForSelector('#squadJoin')
   assert.deepEqual(await guest.evaluate(()=>opens),[],'Opening a link must not auto-connect')
-  if(background){
+  if(relayTest){
+   stage='temporary failure obtaining a relay credential'
+   await guest.evaluate(()=>{window.breakDirect=true;window.rejectRelay=true})
+   await guest.tap('#squadJoin')
+   await guest.waitForSelector('#squadRetry')
+   assert.match(await guest.innerText('#squadError'),/中継サーバー/)
+   await guest.evaluate(()=>window.breakDirect=true)
+   await guest.tap('#squadRetry')
+  }else if(background){
    stage='permission rejection is not a full room'
    await guest.evaluate(()=>{
     const normal=window.fetch
@@ -363,6 +401,10 @@ async function main(){
   }else await guest.tap('#squadJoin')
   await host.waitForSelector('#squadStart:enabled')
   assert(await guest.isHidden('#squadStart'))
+  if(relayTest){
+   assert.deepEqual(await Promise.all(pages.map(p=>p.evaluate(()=>relayRequests))),[1,1])
+   assert(relay.relayed>0)
+  }
   await shot(host,'invite')
   stage='private game'
   await start(host,2)
@@ -397,6 +439,7 @@ async function main(){
    const p=pages[id]||await open(id)
    if(id===2)await p.setViewportSize({width:844,height:390})
    await p.tap('#squadOpen')
+   if(relayTest&&id===2)await p.evaluate(()=>window.breakDirect=true)
    await p.tap('#squadPublic')
    await host.waitForFunction(n=>document.querySelectorAll('#squadRoster .occupied').length===n,id+1)
    assert(await p.isHidden('#squadCopy'))
@@ -490,6 +533,10 @@ async function main(){
    if(rtc)assert(await page.evaluate(()=>rtcCount>0),'WebRTC peer missing')
   }
   await verifyResult(host,guest)
+  if(relayTest&&size===4){
+   assert.deepEqual(await Promise.all(pages.map(p=>p.evaluate(()=>relayRequests))),[2,1,1,0])
+   console.log('TURN: same seat fallback, mixed direct/relay team of four, no credentials for direct pair,',relay.relayed,'loopback packets')
+  }
   if(rtc)assert(traffic.every(count=>count()>0),'Each player should use local signaling')
   for(const page of pages.slice().reverse()){
    await page.tap('#squadHome')
@@ -504,6 +551,6 @@ async function main(){
    local:window.live?.p?.slot,seconds:window.live?.t,team:window.live?.squad?.map(m=>[m.slot,m.hp,m.x,m.z,m.lantern,m.wood,m.kit,m.down,m.rescue,m.vaccine])
   })).catch(()=>null))
   throw err
- }finally{await browser.close()}
+ }finally{await browser.close();relay?.close()}
 }
 main().catch(err=>{console.error(err);process.exitCode=1})

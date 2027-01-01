@@ -90,6 +90,30 @@ async function rules(){
  assert(!await commit(b,del(offer+1),del(seat+1)))
  assert(await commit(a,del(offer+1),del(seat+1)))
  assert(await join(a,1))
+ // TURN is only authorized on the same seat after a host answer. It
+ // cannot be used as the initial offer or as a second, unbounded retry.
+ const enabled={booleanValue:true}
+ const data=(await (await read(a,offer+1)).json()).fields
+ const via=write(offer+1,{ticket:data.ticket,relay:enabled,offer:sdp},true)
+ assert(!await status(a,'relay1'));assert(!await status(h,'relay1'))
+ assert(!await commit(a,via))
+ assert(await commit(h,write(offer+1,{...data,answer:sdp,fallback:enabled})))
+ assert(await status(a,'relay1'))
+ for(const u of [h,b,visitor,''])assert(!await status(u,'relay1'))
+ assert(!await status(a,'relay2'))
+ assert(!await commit(b,via))
+ assert(!await commit(a,write(offer+1,{ticket:str(random()),relay:enabled,offer:sdp},true)))
+ assert(await commit(a,via))
+ assert(!await commit(a,via))
+ assert(await status(h,'relay1'))
+ for(const u of [a,b,visitor,''])assert(!await status(u,'relay1'))
+ const again=(await (await read(h,offer+1)).json()).fields
+ assert(!await commit(h,write(offer+1,{...again,answer:sdp,fallback:enabled})))
+ assert(await commit(h,write(offer+1,{...again,answer:sdp})))
+ assert(!await status(h,'relay1'))
+ assert(!await commit(a,via))
+ assert(await commit(h,write(offer+1,{ticket:again.ticket,at:again.at})))
+ assert(!await status(a,'relay1'));assert(!await status(h,'relay1'))
  assert(!await commit(a,roomOp(id,false)))
  assert(await commit(h,roomOp(id,false)))
  const lock=code=>[write('/zRooms/'+code,{closed:{booleanValue:true}}),...[1,2,3].flatMap(i=>[
@@ -171,7 +195,16 @@ async function browser(){
   })
   await page.evaluate(({source,credentials})=>{
    const RTC=window.RTCPeerConnection
-   window.RTCPeerConnection=class extends RTC{constructor(){super({iceServers:[]})}}
+   window.RTCPeerConnection=class extends RTC{
+    constructor(){super({iceServers:[]})}
+    async setRemoteDescription(desc){
+     if(window.failDirect&&desc.type==='answer'){
+      window.failDirect=false
+      Object.defineProperty(this,'connectionState',{value:'failed'})
+      this.onconnectionstatechange()
+     }else await super.setRemoteDescription(desc)
+    }
+   }
    window.fetch=async(url,{method,headers,body})=>{
     const reply=await local(url,method,headers,body)
     return new Response(reply.body,{status:reply.status})
@@ -203,6 +236,10 @@ async function browser(){
   await assert.rejects(page.evaluate(id=>begin('join',id),id),/duplicate/)
   await page.evaluate(()=>repeatIdentity(0))
   await assert.rejects(page.evaluate(id=>begin('join',id),random()),/expired/)
+  assert.equal(await page.evaluate(()=>net.relayEnabled),false)
+  await page.evaluate(()=>{repeatIdentity(1);window.failDirect=true})
+  await assert.rejects(page.evaluate(id=>begin('join',id),id),/p2p/)
+  await page.waitForTimeout(550)
   const joined=await page.evaluate(id=>Promise.all([1,2,3].map(()=>begin('join',id))),id)
   assert.deepEqual(joined.map(x=>x[0]).sort(),[1,2,3])
   await page.waitForFunction(()=>[0,1,2,3].every(i=>members[i]?.length===4))

@@ -1,0 +1,21 @@
+name = "yaei-z-turn"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+TURN_ENABLED = "false"
+
+# Use unique namespace IDs within the account.
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "92201"
+simple = { limit = 24, period = 60 }
+
+[[ratelimits]]
+name = "SEAT_LIMIT"
+namespace_id = "92202"
+simple = { limit = 6, period = 60 }

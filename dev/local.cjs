@@ -1,7 +1,7 @@
 // Run a browser check against the same /z/ path used by Firebase.
 const fs=require('node:fs'),http=require('node:http'),path=require('node:path'),cp=require('node:child_process')
 const test=process.argv[2]||'web-smoke'
-if(!['web-smoke','share','wall-play','campaign','motion','pacing','walk-view','touch-recovery','pc','rank-ui','reach','fullscreen','meters','hud-size','lens','footfalls','outlines','break-play','steady-play','last-shot'].includes(test))throw Error('Unknown browser check')
+if(!['web-smoke','orientation','share','wall-play','campaign','motion','pacing','walk-view','touch-recovery','pc','rank-ui','reach','fullscreen','meters','hud-size','lens','footfalls','outlines','break-play','steady-play','last-shot'].includes(test))throw Error('Unknown browser check')
 const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css',ttf:'font/ttf',jpg:'image/jpeg'}
 const server=http.createServer((req,res)=>{
  const url=req.url.split('?')[0]

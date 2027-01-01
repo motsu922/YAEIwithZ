@@ -147,6 +147,34 @@ async function test(page){
  await send('start',13,[300,370])
  assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)>.5),'Direct field tap can deliberately turn right')
  await send('end',13)
+ // A tap on the rim of the resized fire control should shoot along the
+ // sight line. A tap farther out in the world still directs the shot.
+ await advance(6)
+ await page.evaluate(()=>{
+  live.enemies.length=0
+  live.action('swap','pistol')
+  Object.assign(live.p,{x:0,z:4.9,a:-Math.PI/2,ammo:4,cool:0,swing:0})
+  live.noise=10
+ })
+ await advance()
+ await send('start',14,edge)
+ assert(await page.evaluate(()=>live.p.ammo===3&&Math.sin(live.p.a)<-.99),
+  'Touching the fire button rim must not shoot toward the bottom right')
+ await send('end',14)
+ await advance(4)
+ await send('start',15,stick)
+ await send('move',15,right)
+ await send('start',16,'attack')
+ assert(await page.evaluate(()=>live.p.ammo===2&&Math.sin(live.p.a)>.99),
+  'Reverse and fire in one frame must use the new stick direction')
+ await send('end',16)
+ await send('move',15,left)
+ await advance(4)
+ await send('start',17,[300,370])
+ assert(await page.evaluate(()=>live.p.ammo===1&&Math.sin(live.p.a)>.5),
+  'Explicit field tap must still shoot right while moving left')
+ await send('end',17)
+ await send('end',15)
 }
 
 async function main(){

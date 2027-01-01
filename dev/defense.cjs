@@ -50,7 +50,7 @@ function frames(g, n, input) {
 }
 test('campfire doubles normal and hungry recovery only inside the lit, unblocked ring',()=>{
   for(const food of [100,50,0]){
-    const base=17*(.5+food/100)
+    const base=18*(.5+food/100)
     const {g,p}=camp({fire:{x:0,z:1,r:.56},sections:[{}]})
     const recover=(distance,lit=true)=>{
       Object.assign(p,{x:0,z:g.fireplace.z-distance,stamina:10,food})
@@ -166,7 +166,7 @@ test('Dodge vaults nearby walls and rotated fences only with a clear approach an
     p.food=50
     g.action('dodge', side ? Math.PI/2 : 0)
     assert.ok(p.vault && p.vault.lift > 0)
-    assert.equal(p.stamina, 76)
+    assert.equal(p.stamina, 79)
     const axis = side ? 'x' : 'z'
     frames(g,11)
     assert.ok(Math.abs(p[axis]) < .15)

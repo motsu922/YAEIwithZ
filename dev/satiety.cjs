@@ -12,7 +12,7 @@ function scene(food,stamina=100){
 function near(actual,expected){
  assert.ok(Math.abs(actual-expected)<1e-7,`Expected ${expected}, got ${actual}`)
 }
-for(const [action,base] of [['dodge',24],['attack',11],['sprint',16]]){
+for(const [action,base] of [['dodge',21],['attack',10],['sprint',14]]){
  test(action+' costs progressively less from empty to full',()=>{
   let previous=Infinity
   for(const food of [0,1,25,49.9,50,50.1,75,99,100]){
@@ -38,6 +38,23 @@ for(const [action,base] of [['dodge',24],['attack',11],['sprint',16]]){
   }
  })
 }
+test('holding sprint from spawn food exhausts after about 8.8s and resumes after about 1.5s away from fire',()=>{
+ const g=start([],502)
+ assert.equal(g.p.food,78)
+ g.fire=0
+ // Leave a full straight lane outside camp and isolate stamina from bites.
+ Object.assign(g.p,{x:-28,z:-16,inv:15})
+ let sprint=0,recovery=0
+ for(let i=0;i<12/dt;i++){
+  g.tick(dt,{x:1,sprint:true})
+  if(!g.p.sprinting)recovery+=dt
+  else if(recovery)break
+  else sprint+=dt
+ }
+ assert.ok(sprint>=8.6&&sprint<=9,'Initial sprint lasted '+sprint+'s')
+ assert.ok(recovery>=1.35&&recovery<=1.65,'Recovery lasted '+recovery+'s')
+ assert.ok(g.p.sprinting&&g.p.speed>4,'Holding sprint must resume running automatically')
+})
 test('satiety improves recovery continuously, doubled by a lit fire',()=>{
  let previous=0
  for(const food of [0,25,50,75,100]){
@@ -47,7 +64,7 @@ test('satiety improves recovery continuously, doubled by a lit fire',()=>{
   warm.tick(dt)
   const rate=(away.p.stamina-10)/dt
   assert.ok(rate>previous)
-  near(rate,17*(.5+away.p.food/100))
+  near(rate,18*(.5+away.p.food/100))
   near((warm.p.stamina-10)/dt,rate*2)
   previous=rate
  }
@@ -67,7 +84,7 @@ test('a freshly cooked meal can make a dodge affordable immediately',()=>{
 })
 test('a full camper can dodge six times on the stamina budget of four standard dodges',()=>{
  for(const [food,count] of [[0,2],[50,4],[100,6]]){
-  const g=scene(food,96)
+  const g=scene(food,84)
   for(let i=0;i<count;i++){
    g.action('dodge')
    assert.ok(g.p.roll>0)

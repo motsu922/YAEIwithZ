@@ -87,6 +87,17 @@ async function desktop(page) {
  await mouse.click(960,360)
  assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)>.75),'Explicit mouse aim must swing right')
  for(let i=0;i<6;i++)await advance(120)
+ await key.press('Digit2')
+ await page.evaluate(()=>Object.assign(live.p,{a:Math.PI/2,ammo:4}))
+ await key.down('KeyA')
+ await key.press('KeyJ')
+ assert(await page.evaluate(()=>live.p.ammo===3&&Math.sin(live.p.a)<-.99),'Simultaneous A and J must fire left')
+ for(let i=0;i<4;i++)await advance(120)
+ await mouse.click(960,360)
+ assert(await page.evaluate(()=>live.p.ammo===2&&Math.sin(live.p.a)>.75),'Deliberate mouse shot overrides strafing left')
+ await key.up('KeyA')
+ for(let i=0;i<4;i++)await advance(120)
+ await key.press('Digit1')
 }
 
 async function flash(page,phone){

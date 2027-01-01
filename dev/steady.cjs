@@ -89,6 +89,43 @@ test('axe assist ignores hidden, obstructed, dead, distant or explicitly aimed t
  }
 })
 for(const weapon of Object.keys(guns)){
+ test(weapon+' fires along the new stick direction even before the next tick',()=>{
+  const {g,p,place,events}=field(weapon)
+  const right=place(3,0),left=place(-4,0)
+  p.a=Math.PI/2
+  g.noise=5
+  run(g,15)
+  assert.equal(p.focusId,right.id)
+  g.action('attack',null,{x:-1,z:0})
+  assert.equal(p.focusId,null)
+  assert.equal(p.a,-Math.PI/2)
+  run(g,12,{x:1,z:0})
+  const shots=events.filter(e=>e.type==='shot'&&!e.silent)
+  assert.deepEqual(shots.map(e=>e.a),Array(guns[weapon].burst||1).fill(-Math.PI/2))
+  assert.ok(left.hp<left.max)
+  assert.equal(right.hp,right.max)
+ })
+ test(weapon+' rechecks the stick for each trigger, preserving exact manual aim and the dead zone',()=>{
+  const {g,p,events}=field(weapon)
+  g.noise=5
+  p.a=Math.PI/2
+  for(const input of [{x:-1},{x:1},{x:1,aim:0,look:0},{x:-.04}]){
+   run(g,1,{attack:true,...input})
+   // Keep holding until the next trigger becomes available, then reverse.
+   for(let i=0;i<60&&p.cool>dt;i++)run(g,1,{attack:true,...input})
+  }
+  const shots=events.filter(e=>e.type==='shot'&&!e.silent)
+  assert.deepEqual(shots.map(e=>e.a),[-Math.PI/2,Math.PI/2,0,0]
+   .flatMap(a=>Array(guns[weapon].burst||1).fill(a)))
+ })
+ test(weapon+' aligns the gun and the central shot after a small correction',()=>{
+  const {g,p,events,place}=field(weapon)
+  place(.41,7)
+  g.action('attack')
+  const center=events.find(e=>e.type==='shot'&&!e.silent)
+  assert.ok(center.a>0&&center.a<guns[weapon].assist)
+  assert.equal(p.a,center.a)
+ })
  test(weapon+' tracks the closest visible enemy even behind, then fires only at the new lock',()=>{
   const {g,p,place,events}=field(weapon)
   const far=place(0,4)

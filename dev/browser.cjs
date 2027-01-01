@@ -9,6 +9,7 @@ const {chromium,webkit}=require('playwright'),path=require('node:path'),assert=r
  p.on('pageerror',e=>{console.log(e.message,e.stack.slice(0,420));err.push(e.message)})
  const shot=async name=>p.screenshot({path:path.join(__dirname,(wk?'wk-':mobile?'touch-':'wide-')+name+'.jpg'),quality:90,timeout:25000})
  const touch=async q=>mobile?p.tap(q):p.click(q)
+ await p.addInitScript(require('./returning-player.cjs'))
  await p.goto(pathToFileURL(path.resolve(__dirname,'../YAEIwithZ.html')).href)
  await p.waitForSelector('#start:enabled',{timeout:32000})
  await p.waitForTimeout(500);await shot('intro');console.log('Ready')
@@ -62,6 +63,7 @@ const {chromium,webkit}=require('playwright'),path=require('node:path'),assert=r
   await p.waitForSelector('[data-mode=win]');await p.waitForTimeout(4300);await shot('win')
   await touch('#home');await p.waitForSelector('[data-mode=intro]')
   assert.equal(await p.evaluate(()=>localStorage.getItem('yaeiwithz.v1.wins')),'0')
+  assert.equal(await p.evaluate(()=>localStorage.getItem('yaeiwithz.v1.nights')),'1')
   assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('yaeiwithz.v2.best')).cleared),1)
   assert.deepEqual(err,[]);console.log('OK night combat, death, retry, dawn, saved record');return
  }

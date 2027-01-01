@@ -94,6 +94,7 @@ async function main(){
    assert.equal(await page.locator('#rankName').inputValue(),'')
    assert.equal(await page.locator('#rankX').inputValue(),'')
   }
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
   await page.evaluate(()=>{
@@ -107,7 +108,9 @@ async function main(){
   for(const lang of ['en','zh','ko','th','pt','es','ja']){
    await page.selectOption('#language',lang)
    assert.doesNotMatch(await page.locator('[data-i18n="objective"]').first().textContent(),/50/)
-   assert.match(await page.locator('[data-i18n="guideRescue"]').textContent(),/50/)
+   const rescue=await page.locator('[data-i18n="guideRescue"]').textContent()
+   assert.ok(rescue.trim())
+   assert.doesNotMatch(rescue,/50/)
    assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===3&&!document.querySelector('#craftMenu')))
   }
   if(wk)await page.selectOption('#language','es')
@@ -150,6 +153,8 @@ async function main(){
   })
   await Promise.all([first,page.waitForSelector('body[data-mode=win]')])
   await page.waitForTimeout(1800);await shot('rescue')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('yaeiwithz.v1.nights')),'1')
+  assert.doesNotMatch(await page.locator('#victory > b').innerText(),/\/\s*50/)
   assert.deepEqual(scores,[4300])
   assert.equal(signups,1)
   assert.equal(await best(),4300)

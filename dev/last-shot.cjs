@@ -15,6 +15,7 @@ async function main(){
   const label=(wide?'wide':wk?'phone':'desk')+'-'+(fall?'fall':kind)
   const shot=name=>page.screenshot({path:path.join(__dirname,label+'-'+name+'.jpg'),quality:94})
   await page.clock.install()
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))

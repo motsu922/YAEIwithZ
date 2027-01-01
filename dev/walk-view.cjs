@@ -42,6 +42,7 @@ async function run(){
     for(const fn of frames)fn(now)
    }
   })
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
   const count=film?100:20

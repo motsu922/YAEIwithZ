@@ -227,6 +227,45 @@ test('Next day keeps breaches, damaged sections, completed traps, weapons and re
   assert.notEqual(next.p.arsenal, p.arsenal)
 })
 
+test('A quieter first night delays runners and phases out the extra preparation time by day 50', () => {
+  function night(day) {
+    const prior = day === 1 ? null : Object.assign(start(), {day:day-1, result:'win'})
+    const {g} = camp({prior})
+    let first, runner, count = 0
+    for (let i = 0; i < DAY * 60; i++) {
+      g.tick(dt)
+      for (const e of g.enemies) {
+        first ??= g.t
+        if (e.kind === 'runner') runner ??= g.t
+        count++
+      }
+      g.enemies.length = 0 // Count scripted and regular arrivals without the crowd cap.
+    }
+    return {first, runner, count}
+  }
+  const early = night(1), mid = night(25), last = night(50)
+  assert.ok(Math.abs(early.first - 9) <= dt && Math.abs(last.first - 5) <= dt)
+  assert.ok(early.runner >= 62 && early.runner <= 62 + dt)
+  assert.equal(early.count, 42)
+  assert.ok(early.first > mid.first && mid.first > last.first)
+  assert.ok(early.count < mid.count && mid.count < last.count)
+})
+
+test('The first runner warns for 0.57 seconds and a late dodge still prevents a lethal bite', () => {
+  for (const dodge of [false, true]) {
+    const {g,p} = camp()
+    const e = g.spawn('runner',p.x+1,p.z)
+    g.tick(dt)
+    assert.ok(Math.abs(e.windup - .57) < 1e-8)
+    frames(g, 30)
+    assert.ok(p.hp === 100 && e.windup > 0)
+    if (dodge) g.action('dodge', -Math.PI/2)
+    frames(g, 5)
+    if (dodge) assert.ok(p.hp === 100 && p.counter > 0 && !g.result)
+    else assert.ok(p.hp === 0 && g.reason === 'bite' && g.biter === e)
+  }
+})
+
 test('Each dawn raises difficulty up to day 50. Loss and final rescue reset the run', () => {
   let prior, prev, total = 0
   for (let day = 1; day <= 50; day++) {

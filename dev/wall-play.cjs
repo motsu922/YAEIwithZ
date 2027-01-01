@@ -34,6 +34,7 @@ async function main(){
     await page.addInitScript(data=>{
       for(const [key,value] of Object.entries(data))localStorage.setItem(key,value)
     },save)
+    await page.addInitScript(require('./returning-player.cjs'))
     await page.goto(url.href,{timeout:60000})
     await page.waitForSelector('#start:enabled')
     // Only observe returned instances. Movement, collisions, damage and restart

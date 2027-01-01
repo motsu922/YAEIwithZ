@@ -52,6 +52,7 @@ async function smoke() {
       assert(loaded.has(file.origin + file.pathname), 'Missing asset ' + name)
     }
     await click('#start')
+    await click('body[data-mode=tutorial] #tutorial[open] #tutorialSkip')
     await page.waitForSelector('[data-mode=play] #hud')
     await page.waitForFunction(() => /^\d\d:\d\d$/.test(document.querySelector('#clock').textContent))
     assert.equal(await page.locator('#tools .holdLabel:visible').count(),3)
@@ -64,7 +65,7 @@ async function smoke() {
     await page.waitForSelector('dialog[open]')
     assert(await page.locator('#error').isHidden())
     assert.equal(errors.size, 0, 'Web errors')
-    console.log(touch ? 'WebKit' : 'Edge', base, loaded.size, 'assets OK. Title, play, hold labels, tap cancellation and pause passed.')
+    console.log(touch ? 'WebKit' : 'Edge', base, loaded.size, 'assets OK. Title, tutorial skip, play, hold labels, tap cancellation and pause passed.')
   } finally {
     for (const message of errors) console.error(message)
     await browser.close()

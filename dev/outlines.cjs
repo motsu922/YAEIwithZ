@@ -16,6 +16,7 @@ async function main(){
   page.on('console',e=>{if(e.type()==='error'&&!e.location().url.endsWith('favicon.ico'))errors.push(e.text())})
   await page.route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort())
   await page.clock.install()
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))

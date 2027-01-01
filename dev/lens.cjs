@@ -36,6 +36,7 @@ async function main(){
    return opacity()
   }
   await page.clock.install()
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))

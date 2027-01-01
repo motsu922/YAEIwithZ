@@ -69,7 +69,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
 {
   const g = start(), p=g.p
   const e=g.spawn('walker',p.x,p.z+1)
-  frames(g,33)
+  frames(g,1+Math.ceil((e.wind-.15)/dt))
   assert(e.windup>0&&e.windup<.19)
   g.action('dodge',0)
   frames(g,24)

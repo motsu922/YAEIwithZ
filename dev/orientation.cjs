@@ -15,6 +15,7 @@ async function check(){
   await page.route('**/*',r=>new URL(r.request().url()).origin===url.origin&&r.request().method()==='GET'?r.continue():r.abort())
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
   await page.evaluate(()=>document.fonts.ready.then(()=>true))

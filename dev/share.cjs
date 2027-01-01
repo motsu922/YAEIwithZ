@@ -74,6 +74,7 @@ async function run(browser,url,touch,test){
       const response=await route.fetch()
       await route.fulfill({response,body:'('+observe.toString()+')();\n'+await response.text()})
     })
+    await page.addInitScript(require('./returning-player.cjs'))
     await page.goto(url.href,{timeout:60000})
     await page.waitForSelector('#start:enabled')
     const badge=await page.locator('#inherit').evaluate(e=>e.hidden?'':e.textContent.trim())

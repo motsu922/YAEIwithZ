@@ -81,7 +81,7 @@ test('Flash freezes only live targets within 9 m for four seconds with no damage
 test('A flash cancels a pending bite and survives shorter axe and stake stuns',()=>{
  const {g,p}=encounter()
  const e=g.spawn('brute',11.3,10)
- frames(g,45)
+ frames(g,1+Math.ceil((e.wind-.15)*60))
  assert.ok(e.windup>0&&e.windup<.2)
  g.action('flashbang')
  assert.equal(e.windup,0)

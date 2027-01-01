@@ -49,6 +49,7 @@ async function main(){
    await page.clock.fastForward(120)
    await page.clock.fastForward(100)
   }
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.clock.install()
   async function start(reload=false){
    if(reload){await page.clock.resume();await page.reload()}

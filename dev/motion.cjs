@@ -21,6 +21,7 @@ async function main() {
       path:path.join(__dirname,(phone?'phone':'desk')+'-blood-'+name+'.jpg'),quality:93
     })
     await page.clock.install()
+    await page.addInitScript(require('./returning-player.cjs'))
     await page.goto(url.href,{timeout:60000})
     await page.waitForSelector('#start:enabled')
     const now = await page.evaluate(()=>Date.now())

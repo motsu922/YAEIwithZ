@@ -157,6 +157,7 @@ async function main(){
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort())
   await page.clock.install()
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
   const now=await page.evaluate(()=>Date.now())

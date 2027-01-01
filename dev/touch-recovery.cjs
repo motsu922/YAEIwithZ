@@ -13,6 +13,7 @@ async function test(page){
   return req.method()==='GET'&&u.origin===url.origin&&u.pathname.startsWith(url.pathname)?route.continue():route.abort()
  })
  await page.clock.install()
+ await page.addInitScript(require('./returning-player.cjs'))
  await page.goto(url.href)
  await page.waitForSelector('#start:enabled')
  await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))

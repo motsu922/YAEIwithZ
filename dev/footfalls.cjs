@@ -74,6 +74,7 @@ async function game(){
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort())
   await page.clock.install()
+  await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))

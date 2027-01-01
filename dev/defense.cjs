@@ -22,6 +22,30 @@ function camp({ sections = [], obstacles = [], fire, prior } = {}) {
 function frames(g, n, input) {
   for (let i = 0; i < n; i++) g.tick(dt, input)
 }
+test('campfire doubles normal and hungry recovery only inside the lit, unblocked ring',()=>{
+  for(const food of [80,0]){
+    const base=food?19:11
+    const {g,p}=camp({fire:{x:0,z:1,r:.56},sections:[{}]})
+    const recover=(distance,lit=true)=>{
+      Object.assign(p,{x:0,z:g.fireplace.z-distance,stamina:10,food})
+      g.fire=lit?30:0
+      frames(g,60)
+      return Math.round(p.stamina-10)
+    }
+    assert.equal(recover(2),base,'the wall blocks warmth')
+    g.barriers[0].hp=0
+    assert.equal(recover(2),base*2)
+    assert.equal(recover(3.89),base*2)
+    assert.equal(recover(3.91),base)
+    assert.equal(recover(2,false),base)
+    g.fire=30
+    Object.assign(p,{stamina:90,rest:.55})
+    frames(g,30)
+    assert.equal(p.stamina,90,'no recovery during the cooldown')
+    frames(g,36)
+    assert.equal(p.stamina,100)
+  }
+})
 function until(g, condition, n = 900) {
   for (let i = 0; i < n && !condition() && !g.result; i++) g.tick(dt)
   assert.ok(condition(), 'Expected transition after ' + g.t + ' seconds, result=' + g.result)

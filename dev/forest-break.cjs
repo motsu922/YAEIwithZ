@@ -90,6 +90,43 @@ test('the real simulation shares HP between all three log contacts and restores 
  assert.deepEqual(visible(log),original)
 })
 
+test('walking updates compact ranges and preserves an exact GPU copy as slots turn over',()=>{
+ const {land,batches,center}=forest()
+ center({x:0,z:0})
+ const mirrors=[]
+ for(const mesh of batches)for(const a of [mesh.instanceMatrix,mesh.instanceColor]){
+  mirrors.push({mesh,a,version:a.version,copy:a.array.slice()})
+  a.clearUpdateRanges()
+ }
+ const full=mirrors.reduce((sum,m)=>sum+m.a.array.byteLength,0)
+ let peak=0,total=0
+ for(let i=1;i<=240;i++){
+  const x=i*3.85/60,z=Math.sin(x*.4)*2
+  land.update(x,z,x,11,z+10,i/60)
+  let bytes=0
+  for(const m of mirrors){
+   const {mesh,a,copy}=m
+   if(!mesh.visible)continue
+   if(a.version!==m.version){
+    const ranges=a.updateRanges.length?a.updateRanges:[{start:0,count:a.array.length}]
+    for(const {start,count} of ranges){
+     assert.ok(count>0&&start>=0&&start+count<=a.array.length)
+     copy.set(a.array.subarray(start,start+count),start)
+     bytes+=count*a.array.BYTES_PER_ELEMENT
+    }
+    a.clearUpdateRanges()
+    m.version=a.version
+   }
+   const end=mesh.count*a.itemSize
+   assert.deepEqual(copy.subarray(0,end),a.array.subarray(0,end))
+  }
+  peak=Math.max(peak,bytes)
+  total+=bytes
+ }
+ assert.ok(total>0&&total<full*17,'Walking must not repeatedly rewrite the whole forest')
+ assert.ok(peak<full*.25,'Avoid spikes on a single crossing')
+})
+
 for(const kind of ['tree','rock','log'])test(kind+' reacts, falls apart, stays absent across camera changes and resets exactly',()=>{
  const {land,center,batches,visible,chips,ground}=forest()
  const shape=land.obstacles.find(v=>v.kind===kind)
@@ -100,6 +137,10 @@ for(const kind of ['tree','rock','log'])test(kind+' reacts, falls apart, stays a
  assert.equal(initial.length,kind==='tree'?3:1)
  const versions=()=>batches.map(b=>b.instanceMatrix.version)
  const idle=versions()
+ for(const m of batches){
+  m.instanceMatrix.clearUpdateRanges()
+  m.instanceColor.clearUpdateRanges()
+ }
  for(let i=0;i<100;i++)land.syncObjects([state,{objectId:'other',hp:0,max:1,broken:1}],i/60)
  assert.deepEqual(versions(),idle,'No stationary or unrelated updates')
  state.hp=48;state.flash=.21
@@ -108,6 +149,10 @@ for(const kind of ['tree','rock','log'])test(kind+' reacts, falls apart, stays a
  assert.notDeepEqual(struck[0].pose,initial[0].pose)
  assert.ok(struck[0].color[0]>initial[0].color[0])
  assert.equal(versions().filter((v,i)=>v!==idle[i]).length,initial.length)
+ for(const m of batches.filter(b=>struck.some(p=>p.id===b.id))){
+  assert.deepEqual(m.instanceMatrix.updateRanges.map(r=>r.count),[16])
+  assert.deepEqual(m.instanceColor.updateRanges.map(r=>r.count),[3])
+ }
  state.flash=0
  land.syncObjects([state],2.3)
  assert.ok(visible(state)[0].color[0]<initial[0].color[0])

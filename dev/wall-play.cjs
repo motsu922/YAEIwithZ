@@ -26,6 +26,8 @@ async function main(){
   const browser=await (wk?webkit.launch():chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader']}))
   try{
     const page=await browser.newPage({viewport:{width:1120,height:660},locale:'ja-JP',serviceWorkers:'block'})
+    // This fixture ends with a bite. Never send a test run to Firebase.
+    await page.context().route('**/*',r=>['GET','HEAD'].includes(r.request().method())?r.continue():r.abort())
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.clock.install()

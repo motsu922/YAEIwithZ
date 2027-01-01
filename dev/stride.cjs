@@ -3,6 +3,18 @@
 const assert=require('node:assert/strict'),{test}=require('node:test')
 const {start}=require('../simulation.js'),sample=require('../view.js')
 const dt=1/60
+test('camera travel depends on the path, not the display interval',()=>{
+ for(const rate of [6,10]){
+  let t=0,value=0
+  const speed=3.85
+  for(const ms of [13,20,17,16,12,22,33,0,8,17,92,12,14]){
+   const next=t+ms/1000
+   value=sample.followCamera(value,speed*t,speed*next,rate,ms/1000)
+   assert(Math.abs(value-sample.followCamera(0,0,speed*next,rate,next))<1e-12)
+   t=next
+  }
+ }
+})
 const walk=(g,seconds)=>{for(let i=0;i<Math.round(seconds*60);i++)g.tick(dt,{x:1})}
 function field(trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))

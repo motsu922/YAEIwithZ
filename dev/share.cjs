@@ -67,7 +67,10 @@ async function run(browser,url,touch,test){
     await page.addInitScript(({keys,raw})=>{
       keys.forEach((key,i)=>{if(raw[i]!==null)localStorage.setItem(key,raw[i])})
     },{keys,raw:test.raw})
-    await page.route('**/controls.js*',async route=>{
+    await context.route('**/*',async route=>{
+      const request=route.request()
+      if(!['GET','HEAD'].includes(request.method()))return route.abort()
+      if(!new URL(request.url()).pathname.endsWith('/controls.js'))return route.continue()
       const response=await route.fetch()
       await route.fulfill({response,body:'('+observe.toString()+')();\n'+await response.text()})
     })

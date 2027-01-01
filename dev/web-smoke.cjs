@@ -16,9 +16,10 @@ async function smoke() {
   const errors = new Set(), loaded = new Set()
   try {
     const page = await browser.newPage({
-      locale: 'ja-JP', isMobile: touch, hasTouch: touch,
+      locale: 'ja-JP', isMobile: touch, hasTouch: touch, serviceWorkers: 'block',
       viewport: touch ? {width: 390, height: 844} : {width: 1280, height: 720}
     })
+    await page.context().route('**/*', r => ['GET','HEAD'].includes(r.request().method()) ? r.continue() : r.abort())
     const click = q => touch ? page.tap(q) : page.click(q)
     page.on('pageerror', e => errors.add(e.message))
     page.on('console', m => {

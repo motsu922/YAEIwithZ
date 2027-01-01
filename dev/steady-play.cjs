@@ -12,6 +12,8 @@ function observe(){
   return render.call(this,renderer,scene,camera,...rest)
  }
  document.querySelector('#start').click()
+}
+function prepare(){
  Object.assign(live.p,{x:0,z:3.1,a:0,inv:30})
  window.placeTarget=(x,z)=>{
   live.enemies.length=0
@@ -63,6 +65,8 @@ async function main(){
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))
   await page.evaluate(observe)
+  await page.waitForFunction(()=>!!window.live,null,{polling:50})
+  await page.evaluate(prepare)
   await advance(5)
   const axe=await read()
   assert(!axe.focused&&!axe.locked&&!axe.visible&&axe.angle===0)
@@ -139,6 +143,10 @@ async function main(){
   assert(await page.evaluate(()=>!live.sight(walker)&&live.limit(live.p.a,5)>ZGame.dist(live.p,walker)))
   assert(!(await read()).focused,'Unlit target selected at night')
   await page.keyboard.press('KeyL')
+  await advance(8)
+  assert(await page.evaluate(()=>live.p.lantern&&live.blackout&&!live.sight(walker)))
+  assert(!(await read()).focused,'A lantern alone cannot restore aim after the fire dies')
+  await page.evaluate(()=>{live.fire=50})
   const relit=await lock()
   assert.equal(relit.ammo,fired.ammo)
   await shot('night')

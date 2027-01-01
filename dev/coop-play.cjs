@@ -106,6 +106,7 @@ async function setupRTC(page,relay){
 }
 
 function mockConnection(){
+ ZCoopNet.waiting=async()=>3
  ZCoopNet.open=async({mode,code,signal,onPeers,onMessage,onClose})=>{
   const slot=window.testSeat
   window.opens.push(mode)
@@ -320,6 +321,8 @@ async function main(){
    await host.waitForFunction(log=>live.p.wood===log.wood+1&&!live.items.some(i=>i.id===log.id)&&!live.p.work,log)
    await host.evaluate(()=>Object.assign(live.p,{x:.3,z:3.1,y:0}))
    stage='decline a live game'
+   await guest.waitForFunction(()=>document.querySelector('#squadWaiting')?.textContent==='待機中 1人')
+   await shot(guest,'waiting')
    await guest.tap('#start')
    await guest.waitForSelector('#squadDropJoin')
    assert.deepEqual(await guest.evaluate(()=>[opens,rtcCount]),[[],0])
@@ -331,10 +334,17 @@ async function main(){
    const snapshot=()=>host.evaluate(()=>({t:live.t,fire:live.fire,wood:live.p.wood}))
    async function joinRunning(page,n){
     const before=await snapshot()
-    await page.tap('#start')
-    await page.waitForSelector('#squadDropJoin')
-    assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
-    await page.tap('#squadDropJoin')
+    if(n===3){
+     await page.waitForFunction(()=>document.querySelector('#squadWaiting')?.textContent==='待機中 2人')
+     await page.tap('#squadOpen')
+     assert.equal(await page.innerText('#squadJoin'),'合流する')
+     await page.tap('#squadJoin')
+    }else{
+     await page.tap('#start')
+     await page.waitForSelector('#squadDropJoin')
+     assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
+     await page.tap('#squadDropJoin')
+    }
     await inGame(n)
     await Promise.all(pages.slice(0,n).map(p=>p.waitForFunction(({before,log})=>
      live.t>before.t&&Math.abs(live.fire-Math.max(0,before.fire+before.t-live.t))<.05&&
@@ -396,9 +406,16 @@ async function main(){
     assert.doesNotMatch(text,/P2P/i)
    }else assert.match(text,/P2P/)
    assert.match(text,/IP/)
-   assert.doesNotMatch(text,/Firebase/i)
+   assert.doesNotMatch(text,/Firebase|1人1台|iPhone|iPad/i)
   }
   assert.deepEqual(await host.evaluate(()=>opens),[])
+  assert.ok(await host.isHidden('#squadNotice'))
+  const connection=host.locator('#squadIntro .squadConnection summary')
+  assert.match(await connection.innerText(),relayTest?/TURN/:/P2P/)
+  await connection.tap()
+  assert.ok(await host.isVisible('#squadNotice'))
+  await connection.tap()
+  assert.ok(await host.isHidden('#squadNotice'))
   await shot(host,'consent')
   await host.tap('#squadHost')
   await host.tap('#squadCopy')
@@ -449,6 +466,7 @@ async function main(){
    try{
     await guest.tap('#squadRetry')
     await guest.waitForFunction(()=>document.querySelector('#squadMessage').textContent.includes('ホストの応答待ち'),null,{timeout:11000})
+    assert.equal(await guest.innerText('#squadMessage'),'ホストの応答待ち…')
     await shot(guest,'wait')
     await guest.waitForTimeout(23500)
     assert(await guest.isHidden('#squadError'))
@@ -544,15 +562,37 @@ async function main(){
   stage='public room'
   for(let id=0;id<size;id++){
    const p=pages[id]||await open(id)
-   if(id===2)await p.setViewportSize({width:844,height:390})
+   if(id===2)await p.setViewportSize({width:740,height:360})
+   if(id===3)await p.setViewportSize({width:320,height:640})
+   if(rtc&&id>0){
+    await p.waitForFunction(async count=>await ZCoopNet.waiting()===count,id,{polling:550})
+    await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+    await p.waitForFunction(n=>document.querySelector('#squadWaiting')?.textContent==='待機中 '+n+'人',id)
+   }
+   if(id===size-1)await shot(p,'public-waiting')
    await p.tap('#squadOpen')
    await p.tap('#squadPublic')
    await host.waitForFunction(n=>document.querySelectorAll('#squadRoster .occupied').length===n,id+1)
    assert(await p.isHidden('#squadCopy'))
   }
+  if(rtc&&size===4)await host.waitForFunction(async()=>await ZCoopNet.waiting()===0,null,{polling:500})
   await shot(host,'match')
   stage='public game'
   await start(host,size)
+  stage='full wave and shared blackout'
+  const cap=size*15
+  await host.evaluate(n=>{
+   live.enemies.length=0
+   live.fire=.01
+   for(let i=0;i<n;i++){
+    const e=live.spawn('walker',i%10*3-14,Math.floor(i/10)*3-18)
+    e.stun=60
+   }
+  },cap)
+  await Promise.all(pages.map(p=>p.waitForFunction(n=>live.enemies.length===n&&live.blackout&&
+   !live.sight({x:live.p.x+2,z:live.p.z}),cap)))
+  await host.evaluate(()=>{live.fire=54;live.enemies.length=0})
+  await Promise.all(pages.map(p=>p.waitForFunction(()=>!live.blackout&&live.enemies.length<15)))
   // Preserve the simulation clock and input path while isolating these
   // cooperative actions from random bites on slow software renderers.
   await host.evaluate(()=>{
@@ -564,6 +604,20 @@ async function main(){
    }
   })
   const follower=pages.at(-1)
+  stage='teammate ammunition'
+  await Promise.all(pages.map(p=>p.waitForFunction(n=>
+   document.querySelectorAll('#squadStrip .squadAmmo').length===n-1&&!document.querySelector('#squadStrip .own .squadAmmo'),size)))
+  await host.evaluate(()=>{
+   Object.assign(live.squad[1],{weapon:'pistol',gun:true,ammo:0,shells:6})
+   if(live.squad[2])Object.assign(live.squad[2],{weapon:'rifle',gun:true,rounds:27})
+  })
+  await host.waitForSelector('#squadStrip .squadAmmo.empty[data-weapon="pistol"][data-total="6"]')
+  if(size===4){
+   await follower.waitForFunction(()=>document.querySelector('#squadStrip [data-weapon="rifle"]')?.textContent==='27')
+   await shot(follower,'ammo')
+  }
+  await host.evaluate(()=>{live.squad[1].ammo=12})
+  await host.waitForFunction(()=>document.querySelector('#squadStrip [data-weapon="pistol"]')?.textContent==='12')
   await follower.tap('#lamp')
   await member(size-1,'lit')
   if(size===4)await shot(pages[2],'wide')
@@ -598,6 +652,8 @@ async function main(){
    Object.assign(live.squad.find(p=>p.slot===id),{down:1,hp:0,rescue:0,lantern:false})
   },recipient)
   await follower.waitForSelector('#squadWatch.down')
+  await host.waitForSelector('#squadStrip .down')
+  assert.equal(await host.locator('#squadStrip .down .squadAmmo').count(),0)
   await host.tap('#squadRevive')
   await Promise.all(pages.map(p=>p.waitForFunction(id=>{
    const m=live.squad.find(m=>m.slot===id)

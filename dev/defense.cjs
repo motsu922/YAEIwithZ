@@ -352,6 +352,26 @@ test('Aiming respects facing, manual aim, cover, range, first target and shotgun
   assert.ok(target.dead)
 })
 
+test('An exhausted fire leaves only a glimmer until refuelled, including at dawn',()=>{
+  const {g,p}=camp({fire:{x:0,z:1,r:.56}})
+  Object.assign(p,{wood:1,lantern:true})
+  g.t=180
+  g.fire=.01
+  g.tick(1/60)
+  assert.ok(g.blackout&&!g.result)
+  const point=d=>({x:p.x+d,z:p.z})
+  assert.equal(g.sight(point(.2)),1)
+  assert.ok(g.sight(point(1.2))>0)
+  assert.equal(g.sight(point(1.6)),0)
+  p.lantern=false
+  assert.equal(g.sight(point(1)),0)
+  g.action('use')
+  assert.equal(g.fire,48)
+  assert.equal(g.sight(point(8)),1)
+  g.tick(1/60)
+  assert.equal(g.result,'win')
+})
+
 test('Lantern changes night sight, burns only while lit, refuels and shuts off when dry', () => {
   const {g,p,events} = camp()
   const target = {x:0,z:8}

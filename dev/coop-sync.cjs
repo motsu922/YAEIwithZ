@@ -136,6 +136,40 @@ test('start alone is insufficient, and stalled world delivery recovers without a
  assert.ok(guest.game.p.x>0)
 })
 
+test('fire goes out and can be relit for all peers even with team lanterns on',async()=>{
+ const {host,guest,step}=await pair()
+ step(30)
+ const g=host.game
+ for(const p of g.squad)p.lantern=true
+ g.p.wood=1
+ g.fire=.01
+ step(12)
+ for(const {game} of [host,guest]){
+  assert.equal(game.blackout,true)
+  assert.equal(game.sight(game.p),1)
+  assert.equal(game.sight({x:game.p.x+2,z:game.p.z}),0)
+  assert.equal(game.result,'')
+ }
+ g.action('use')
+ step(12)
+ for(const {game} of [host,guest]){
+  assert.equal(game.blackout,false)
+  assert.ok(game.fire>47&&game.fire<48)
+  assert.equal(game.sight({x:game.p.x+2,z:game.p.z}),1)
+ }
+})
+
+test('guest keeps a full four-person crowd plus turned survivors in sync',async()=>{
+ const {host,guest,step}=await pair()
+ step(30)
+ for(let i=0;i<60;i++)host.game.spawn('walker',i%10*3-14,Math.floor(i/10)*3-18).stun=20
+ Object.assign(host.game.squad[1],{hp:0,down:1,turn:.02})
+ step(18)
+ assert.equal(guest.game.enemies.length,61)
+ assert.equal(guest.game.enemies.filter(e=>e.feralSlot===1).length,1)
+ assert.ok(!guest.sync)
+})
+
 test('first wave has finite warning and hit radii on the guest, and enemies advance',async()=>{
  const {host,guest,step}=await pair()
  step(580)

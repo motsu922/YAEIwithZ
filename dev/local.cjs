@@ -12,7 +12,7 @@ const server=http.createServer((req,res)=>{
  res.setHeader('Content-Type',types[file.split('.').pop()])
  // Standalone gameplay tests run without contacting the public lobby.
  if(file==='coop-net.js'&&!['coop-play','campaign','web-smoke'].includes(test)){
-  res.end(fs.readFileSync(abs,'utf8')+'\nZCoopNet.discover=async()=>null;');return
+  res.end(fs.readFileSync(abs,'utf8')+'\nZCoopNet.discover=async()=>null;ZCoopNet.waiting=async()=>0;');return
  }
  fs.createReadStream(abs).pipe(res)
 })

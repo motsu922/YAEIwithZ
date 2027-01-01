@@ -1,0 +1,90 @@
+'use strict'
+const {test}=require('node:test'),assert=require('node:assert/strict')
+const {start,DAY,dist}=require('../simulation.js')
+const dt=1/60
+
+function field(size,seed=502){
+ const g=start([],seed)
+ if(size>1)g.joinSquad([0,1,2,3].slice(0,size))
+ return g
+}
+
+function night(size){
+ const g=field(size),waves=[]
+ for(let frame=1;frame<=DAY*60;frame++){
+  g.fire=50
+  g.tick(dt)
+  if(!g.enemies.length)continue
+  waves.push({frame,kinds:g.enemies.map(e=>e.kind)})
+  g.enemies.length=0 // Measure scheduled arrivals independently of the crowd cap.
+ }
+ return waves
+}
+
+test('first night scales 42 arrivals per member without shortening the solo wave intervals',()=>{
+ const solo=night(1)
+ for(const [size,total] of [[1,42],[2,84],[3,126],[4,168]]){
+  const waves=size===1?solo:night(size)
+  assert.equal(waves.reduce((sum,w)=>sum+w.kinds.length,0),total,`${size} player(s)`)
+  assert.deepEqual(waves.map(w=>[w.frame,w.kinds.length]),solo.map(w=>[w.frame,w.kinds.length*size]))
+  for(const [second,kinds] of [[9,['walker']],[62,['runner']],[116,['brute']],[151,['runner','walker']]]){
+   const wave=waves.find(w=>Math.abs(w.frame-second*60)<=1)
+   assert.deepEqual(wave?.kinds.slice().sort(),Array(size).fill(kinds).flat().sort(),`${size} player(s) at ${second}s`)
+  }
+ }
+})
+
+test('late joins and disconnects resize the next wave, while a downed teammate still counts',()=>{
+ const g=field(1)
+ function wave(second,count){
+  const previous=g.enemies.slice()
+  g.t=second
+  g.tick(dt)
+  assert.equal(g.enemies.length,previous.length+count,`at ${second}s`)
+  for(const e of previous)assert.ok(g.enemies.includes(e))
+ }
+ wave(9,1)
+ g.joinSquad([0,1],true)
+ wave(19,2)
+ g.addMember(3)
+ Object.assign(g.squad[1],{hp:0,down:1,turn:5})
+ wave(29,3)
+ g.squad=g.squad.filter(m=>m.slot!==1)
+ wave(39,2)
+ g.squad=g.squad.filter(m=>m.slot===0)
+ wave(49,1)
+})
+
+test('normal waves fill only the remaining slots up to 15 per member and never cull on disconnect',()=>{
+ for(const size of [1,2,3,4]){
+  const g=field(size),cap=15*size
+  for(let i=0;i<cap-1;i++)g.spawn('walker',i%10-5,-6-Math.floor(i/10)).stun=2
+  g.t=9;g.tick(dt)
+  assert.equal(g.enemies.length,cap)
+  const ids=g.enemies.map(e=>e.id)
+  g.t=19;g.tick(dt)
+  assert.deepEqual(g.enemies.map(e=>e.id),ids)
+  if(size>1){
+   g.squad=g.squad.slice(0,1)
+   g.t=29;g.tick(dt)
+   assert.deepEqual(g.enemies.map(e=>e.id),ids)
+  }
+ }
+})
+
+test('new arrivals keep eight metres clear of every live teammate, including those away from the host',()=>{
+ for(let seed=1;seed<=12;seed++){
+  const g=field(4,seed)
+  const positions=[[-5,-5],[5,-5],[5,5],[-5,5]]
+  g.squad.forEach((m,i)=>{[m.x,m.z]=positions[i]})
+  // Check the actual spawn before pursuit and collision separation move the crowd.
+  let checked=0
+  g.enemies.push=function(e){
+   for(const m of g.squad)assert.ok(dist(e,m)>=8,`seed ${seed}, slot ${m.slot}`)
+   checked++
+   return Array.prototype.push.call(this,e)
+  }
+  g.t=9;g.tick(dt)
+  assert.equal(checked,4)
+ }
+})

@@ -125,19 +125,70 @@ async function rules(){
  assert(!await status(a,'full'))
  assert(!await status(a,'duplicate'))
  assert(!await join(a,3))
- assert(await commit(h,...publicOps(publicId)))
  const publish=code=>write('/zDropins/'+code,{},true)
+ const beacon='/zDropins/queue'
+ const players=n=>({integerValue:String(n)})
+ const counted=(path,n)=>write(path,{players:players(n)},true)
+ const directory=async()=>((await (await read('','/zDropins?pageSize=8')).json()).documents||[])
+ // Both kinds of public presence count a seat only after the host strips
+ // signaling data. Reservations still occupy slots for vacancy checks.
+ async function presence(code,path){
+  const base='/zRooms/'+code
+  const announce=n=>counted(path,n)
+  for(const uid of ['',a])assert(!await commit(uid,announce(1)))
+  for(const value of [players(0),players(2),players(4),str('1'),{doubleValue:1}]){
+   assert(!await commit(h,write(path,{players:value},true)),'integer count must match connected players')
+  }
+  for(const field of ['id','uid'])assert(!await commit(h,write(path,{players:players(1),[field]:str(code)},true)))
+  assert(!await commit(h,write(path,{players:players(1),at:{timestampValue:'2020-01-01T00:00:00Z'}})))
+  assert(await commit(h,announce(1)))
+  const listed=await directory()
+  assert.equal(listed.length,1)
+  assert.equal(listed[0].name,root+path)
+  assert.deepEqual(Object.keys(listed[0].fields).sort(),['at','players'])
+  assert.deepEqual(listed[0].fields.players,players(1))
+  assert(!await commit(a,del(path)))
+  for(const [i,uid] of [[1,a],[2,b],[3,c]]){
+   const target=base+'/offers/'+i
+   assert(await commit(uid,write(base+'/seats/'+i,{uid:str(uid)}),
+    write(target,{ticket:str(random()),offer:sdp},true)))
+   if(i===3)break
+   assert(!await commit(h,announce(i+1)),'a pending reservation is not connected')
+   assert(await commit(h,announce(i)))
+   const pending=(await (await read(h,target)).json()).fields
+   assert(await commit(h,write(target,{...pending,answer:sdp})))
+   assert(!await commit(h,announce(i+1)),'an answer alone does not establish a connection')
+   assert(await commit(h,write(target,{ticket:pending.ticket,at:pending.at})))
+   assert(!await commit(h,announce(i)),'connected guests must be counted')
+   assert(!await commit(uid,announce(i+1)),'a connected guest cannot update presence')
+   assert(await commit(h,announce(i+1)))
+  }
+  assert(!await commit(h,announce(3)),'the last pending seat leaves no vacancy')
+  if(path!==beacon)assert(!await commit(h,publish(code)),'a full room cannot advertise even without a count')
+  assert(await commit(h,del(path)))
+  assert.equal((await directory()).length,0)
+  assert(await commit(h,del(base+'/offers/1'),del(base+'/seats/1')))
+  assert(await commit(h,announce(2)),'one connected guest remains after seat 1 leaves')
+ }
+ assert(await commit(h,...publicOps(publicId)))
  assert(!await commit(h,publish(publicId)),'the public waiting lobby is not a live drop-in game')
+ assert(!await commit(h,counted('/zDropins/'+publicId,1)),'public matchmaking must not reveal a room code')
+ assert(!await commit(h,publish('queue')),'the public lobby requires a count')
  assert.equal((await read('',queue)).status,403)
  assert.equal((await (await read(b,queue)).json()).fields.id.stringValue,publicId)
  assert(!await commit(h,...publicOps(replacement)),'an open queue cannot be stolen')
- assert(await commit(h,...lock(publicId)))
+ await presence(publicId,beacon)
+ assert(await commit(h,...lock(publicId),del(beacon)))
+ assert(!await commit(h,counted(beacon,1)),'a closed lobby cannot advertise')
+ assert.equal((await directory()).length,0)
  assert(await commit(h,...publicOps(replacement)))
  assert(await commit(h,...lock(replacement)))
  const opt=random(),secret=random(),listing='/zDropins/'+opt
  const dropOp=write('/zRooms/'+opt,{uid:str(h),public:{booleanValue:false},dropin:{booleanValue:true}},true)
  assert(await commit(h,roomOp(secret,false)))
  assert(!await commit(h,publish(secret)),'never expose private invitations')
+ assert(!await commit(h,counted('/zDropins/'+secret,1)))
+ assert(!await commit(h,counted(beacon,1)),'a private host cannot advertise as a public lobby')
  assert(await commit(h,...lock(secret)))
  assert(!await commit(h,dropOp),'opt-in and listing must match')
  assert(!await commit(h,dropOp,write(listing,{uid:str(h)},true)))
@@ -147,26 +198,19 @@ async function rules(){
  assert(!await commit(h,write(listing,{at:{timestampValue:'2020-01-01T00:00:00Z'}})))
  assert(!await commit(h,write(listing,{day:{integerValue:'4'}},true)))
  assert.equal((await read('','/zDropins?pageSize=9')).status,403)
- const directory=async()=>((await (await read('','/zDropins?pageSize=8')).json()).documents||[])
  const found=await directory()
  assert.equal(found.length,1)
  assert.deepEqual(Object.keys(found[0].fields),['at'])
  assert.equal(found[0].name,root+listing)
  assert(!await commit(h,...lock(opt)),'closing must also hide the listing')
- for(const i of [1,2,3]){
-  const user=random(),path='/zRooms/'+opt
-  assert(await commit(user,write(path+'/seats/'+i,{uid:str(user)}),
-   write(path+'/offers/'+i,{ticket:str(random()),offer:sdp},true)))
- }
- assert(!await commit(h,publish(opt)),'a full room cannot advertise a seat')
- assert(await commit(h,del(listing)))
- assert.equal((await directory()).length,0)
- assert(await commit(h,del('/zRooms/'+opt+'/offers/1'),del('/zRooms/'+opt+'/seats/1')))
- assert(await commit(h,publish(opt)))
+ assert(!await commit(h,counted(beacon,1)),'a live drop-in cannot impersonate matchmaking')
+ await presence(opt,listing)
+ assert(await commit(h,publish(opt)),'a legacy host may omit the player count')
  assert(await commit(h,...lock(opt),del(listing)))
  assert.equal((await directory()).length,0)
  assert(!await commit(h,publish(opt)))
- console.log('OK: anonymous host, private reservations, single seat claims, SDP privacy, bounded polls, public queue, closure')
+ assert(!await commit(h,counted(listing,1)))
+ console.log('OK: anonymous host, private reservations, single seat claims, SDP privacy, bounded polls, verified presence counts, public queue, closure')
 }
 async function browser(){
  const {chromium}=require('playwright')

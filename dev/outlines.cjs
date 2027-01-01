@@ -38,6 +38,7 @@ async function main(){
    }
    document.querySelector('#start').click()
   })
+  await page.waitForFunction(()=>!!window.live,null,{polling:50})
   const sample=async (name,t,lit,fire,cliff=false)=>{
    await page.evaluate(({t,lit,fire,cliff})=>{
     live.t=t;live.p.lantern=lit;live.fire=fire
@@ -64,15 +65,17 @@ async function main(){
     return count
    },shot.toString('base64'))
   }
-  const dusk=await sample('dusk',0,false,0)
+  const dusk=await sample('dusk',0,false,50)
   const dark=await sample('dark',70,false,0)
-  const lamp=await sample('lamp',71,true,0)
+  const out=await sample('out',71,true,0)
+  const morning=await sample('morning',181,true,0)
+  const lamp=await sample('lamp',71,true,50)
   const fire=await sample('fire',72,false,50)
-  const cliff=await sample('cliff',1,false,0,true)
-  console.log(phone?'WebKit':'Edge',{dusk,dark,lamp,fire,cliff})
+  const cliff=await sample('cliff',1,false,50,true)
+  console.log(phone?'WebKit':'Edge',{dusk,dark,out,morning,lamp,fire,cliff})
   assert.deepEqual(errors,[])
   for(const bright of [dusk,lamp,cliff])assert(bright.every(n=>n>25))
-  assert.deepEqual(dark,[0,0])
+  for(const unlit of [dark,out,morning])assert.deepEqual(unlit,[0,0])
   assert(fire[0]>25&&fire[1]===0)
  }finally{await browser.close()}
 }

@@ -15,28 +15,34 @@ async function inspect(page,stage,fireVisible=true){
     visible:width>0&&height>0&&css.visibility!=='hidden'&&Number(css.opacity)>0,
     fits:left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight,
     role:el.getAttribute('role'),now:el.getAttribute('aria-valuenow'),max:el.getAttribute('aria-valuemax'),
-    fire:!!el.querySelector('[data-icon=fire] svg,svg[data-icon=fire]'),
+    icon:el.querySelector('[data-icon]')?.dataset.icon,
+    svg:!!el.querySelector('svg'),
     pass:css.pointerEvents==='none'&&!el.contains(document.elementFromPoint(x,y))}
   }
-  return {lamp:read('lampMeter'),fire:read('fireMeter'),oil:Math.ceil(live.p.oil),fuel:Math.ceil(live.fire),
-   lit:live.p.lantern,width:innerWidth}
+  return {lamp:read('lampMeter'),button:read('lamp'),fire:read('fireMeter'),oil:Math.ceil(live.p.oil),fuel:Math.ceil(live.fire),
+   player:read('staminaMeter'),stamina:Math.ceil(live.p.stamina),lit:live.p.lantern,width:innerWidth}
  })
- const {lamp,fire,oil,fuel,lit,width}=data
- const check=(meter,now,max,label)=>{
+ const {lamp,button,fire,player,stamina,oil,fuel,lit,width}=data
+ const check=(meter,now,max,label,icon='fire')=>{
   const msg=stage+' '+label+' '+JSON.stringify(meter)
-  assert(meter.visible&&meter.fits&&meter.fire&&meter.pass,msg)
+  assert(meter.visible&&meter.fits&&meter.svg&&meter.pass,msg)
+  assert.equal(meter.icon,icon,msg)
   assert.equal(meter.role,'meter',msg)
   assert.equal(meter.now,String(now),msg)
   assert.equal(meter.max,String(max),msg)
  }
+ const separate=(a,b)=>a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5
  check(lamp,oil,72,'lantern')
- assert(Math.abs(lamp.x-width/2)<Math.max(120,width*.21),stage+' lantern must stay near player')
+ assert(button.visible&&button.fits&&Math.abs(lamp.x-button.x)<=2&&lamp.top>=button.bottom-.5&&lamp.top-button.bottom<=12,
+  stage+' fuel must sit below the lantern button '+JSON.stringify({lamp,button}))
+ check(player,stamina,100,'stamina','bolt')
+ assert(Math.abs(player.x-width/2)<Math.max(50,width*.16),stage+' stamina must stay near player')
+ assert(separate(player,lamp)&&separate(player,button),stage+' lantern obscures stamina '+JSON.stringify(data))
  if(fireVisible){
   check(fire,fuel,100,'campfire')
-  assert(lamp.right<=fire.left+.5||fire.right<=lamp.left+.5||
-   lamp.bottom<=fire.top+.5||fire.bottom<=lamp.top+.5,stage+' overlapping meters '+JSON.stringify(data))
+  assert(separate(lamp,fire)&&separate(player,fire),stage+' overlapping meters '+JSON.stringify(data))
  }else assert(!fire.visible,'Campfire meter must disappear when the fire leaves the view')
- console.log(stage,{oil,fuel,lit,lampX:Math.round(lamp.x),fireX:fireVisible?Math.round(fire.x):'hidden'})
+ console.log(stage,{oil,fuel,lit,stamina,playerX:Math.round(player.x),fireX:fireVisible?Math.round(fire.x):'hidden'})
  return data
 }
 
@@ -67,7 +73,7 @@ async function main(){
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))
-  for(const selector of ['#lampMeter','#fireMeter'])assert(await page.locator(selector).isHidden(),selector+' on title screen')
+  for(const selector of ['#lampMeter','#fireMeter','#staminaMeter'])assert(await page.locator(selector).isHidden(),selector+' on title screen')
   await page.evaluate(()=>{
    const start=ZGame.start
    ZGame.start=(...args)=>window.live=start(...args)
@@ -84,10 +90,16 @@ async function main(){
   await checkGlow(true,false,false)
   await page.emulateMedia({reducedMotion:'no-preference'})
   await shot()
+  assert.equal(initial.stamina,100)
+  await use('[data-act=attack]','KeyJ')
+  await advance(1)
+  const swing=await inspect(page,'axe swing')
+  assert(swing.stamina<initial.stamina&&swing.oil===initial.oil,'A swing must drain stamina, not oil')
   await use('#lamp','KeyL')
   await advance(10)
   const lit=await inspect(page,'burning')
   assert(lit.lit&&lit.oil<initial.oil&&lit.fuel<initial.fuel)
+  assert(lit.stamina>swing.stamina,'Resting near the fire must replenish the overhead meter')
   await checkGlow(false)
   await use('#lamp','KeyL')
   await advance(2)
@@ -106,6 +118,12 @@ async function main(){
    await advance(3)
    await inspect(page,'landscape near fire')
    await shot('','wide')
+   for(const [width,height] of [[568,320],[320,480],[320,568],[375,560]]){
+    await page.setViewportSize({width,height})
+    await advance(3)
+    await inspect(page,width+'x'+height)
+    if(width===320&&height===480)await shot('-compact')
+   }
    await page.setViewportSize(viewport)
    await advance(3)
    await inspect(page,'portrait again')
@@ -135,6 +153,22 @@ async function main(){
   assert(refill.oil>0&&!refill.lit)
   await checkGlow(true)
   await shot('-refill')
+  // Same stamina, different meals. The color follows real dodge costs.
+  const colors=new Set()
+  for(const [food,level] of [[100,'ready'],[50,'one'],[0,'low']]){
+   await page.evaluate(food=>Object.assign(live.p,{food,stamina:36,rest:.75}),food)
+   await advance(1)
+   const meter=page.locator('#staminaMeter')
+   assert.equal(await meter.getAttribute('data-level'),level)
+   colors.add(await meter.evaluate(el=>getComputedStyle(el).color))
+   assert.equal(await page.locator('[data-act=dodge]').evaluate(el=>el.classList.contains('idle')),level==='low')
+   if(level==='one')await shot('-one')
+  }
+  assert.equal(colors.size,3)
+  await page.evaluate(()=>Object.assign(live.p,{food:75,stamina:12.25,rest:.75}))
+  await advance(1)
+  assert.equal((await inspect(page,'low stamina')).stamina,13)
+  await shot('-tired')
   await page.evaluate(()=>Object.assign(live.p,{x:24,z:4}))
   await advance(7)
   await inspect(page,'distant fire',false)

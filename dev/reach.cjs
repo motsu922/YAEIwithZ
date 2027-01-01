@@ -11,7 +11,8 @@ const sizes=[
  ['phone',390,844],['short',375,667],['small',320,568],
  ['wide',844,390],['landscape',667,375],['compact',568,320],['tablet',768,1024],
  ['safari-portrait',375,560],['safari-wide',844,320],['shortest',320,480],
- ['notch',393,852,59,34,0],['notch-wide',852,393,0,21,59]
+ ['notch',393,852,59,34,0],['notch-wide',852,393,0,21,59],
+ ['notch-bars',390,667,47,34,0],['small-bars',375,610,44,34,0]
 ]
 const tools=['heal','trap','cook']
 const keys={heal:'KeyQ',cook:'KeyF',trap:'KeyB'},duration={heal:1200,cook:2000,trap:3200}
@@ -74,7 +75,7 @@ async function layout(page,touch){
       problems.push(action+' missing visible hold instructions')
      if(regular&&height<60)problems.push(action+' short touch target')
     }
-    if(mobile||actions.includes(action))others.push(...document.querySelectorAll('#status,#objective,#radar,#fuel,#vaccine,#motion'))
+    if(mobile||actions.includes(action))others.push(...document.querySelectorAll('#status,#objective,#radar,#fuel,#vaccine,#motion,#lampMeter,#staminaMeter'))
     const pad=mobile?6:0
     if(left<pad||top<pad||bottom>innerHeight-pad||right>innerWidth-pad)problems.push(action+' near screen edge')
     if(mobile&&Math.min(width,height)<44)problems.push(action+' smaller than 44px')

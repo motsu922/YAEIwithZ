@@ -136,6 +136,25 @@ test('start alone is insufficient, and stalled world delivery recovers without a
  assert.ok(guest.game.p.x>0)
 })
 
+test('guest ammo gifts update both inventories on both peers exactly once',async()=>{
+ const {host,guest,step}=await pair()
+ const keys=['ammo','shells','rounds']
+ for(const key of keys){
+  host.game.squad[0][key]=0
+  host.game.squad[1][key]=2
+ }
+ step(30)
+ for(const key of keys){
+  guest.api.give(0,key)
+  step(18)
+  for(const {game} of [host,guest]){
+   const [recipient,donor]=game.squad
+   assert.deepEqual([recipient[key],donor[key]],[1,1])
+   assert.deepEqual([...recipient.arsenal],['axe','pistol'])
+  }
+ }
+})
+
 test('fire goes out and can be relit for all peers even with team lanterns on',async()=>{
  const {host,guest,step}=await pair()
  step(30)

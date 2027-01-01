@@ -24,6 +24,24 @@ test('only two through four distinct members, one clock, individual supplies and
  assert.ok(b.x>3&&c.x<-3&&a.x===0&&a.oil>d.oil)
  assert.ok(g.items.length>0)
 })
+test('ammo gifts move one unit per tap without granting the matching gun',()=>{
+ for(const key of ['ammo','shells','rounds']){
+  const {g,team:[a,b,c]}=field(3)
+  a[key]=2;b[key]=0
+  const arsenal=b.arsenal.slice()
+  assert.equal(g.give(a.slot,key),false)
+  assert.equal(g.give(c.slot,key),false,'out of reach')
+  b.hp=0
+  assert.equal(g.give(b.slot,key),false,'downed recipient')
+  b.hp=100
+  assert.equal(g.give(b.slot,key),true)
+  assert.deepEqual([a[key],b[key]],[1,1])
+  assert.equal(g.give(b.slot,key),true)
+  assert.equal(g.give(b.slot,key),false,'empty stock')
+  assert.deepEqual([a[key],b[key]],[0,2])
+  assert.deepEqual(b.arsenal,arsenal)
+ }
+})
 test('a shot wounds only the first teammate in its path and never awards a kill',()=>{
  for(const gun of ['pistol','shotgun','rifle']){
   const {g,team:[a,b,c],events}=field(3)

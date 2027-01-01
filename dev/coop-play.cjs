@@ -620,7 +620,14 @@ async function main(){
   await host.waitForFunction(()=>document.querySelector('#squadStrip [data-weapon="pistol"]')?.textContent==='12')
   await follower.tap('#lamp')
   await member(size-1,'lit')
-  if(size===4)await shot(pages[2],'wide')
+  if(size===4){
+   const wide=pages[2]
+   await shot(wide,'wide')
+   await wide.tap('#squadGive')
+   await wide.waitForSelector('#squadSupplies')
+   await shot(wide,'give-wide')
+   await wide.tap('#squadGive')
+  }
   // Position a player beside an existing pickup on the authoritative field.
   // The use action and inventory/loot changes still go through normal inputs.
   stage='shared loot'
@@ -634,15 +641,37 @@ async function main(){
   await follower.tap('#interact')
   await Promise.all(pages.map(p=>p.waitForFunction(([id,log])=>
    !live.items.some(o=>o.id===log.id)&&live.squad.find(m=>m.slot===id).wood>log.wood,[size-1,log])))
-  stage='give first aid'
+  stage='give ammunition'
   const recipient=size-1
   await host.evaluate(id=>{
    const member=live.squad.find(p=>p.slot===id)
    Object.assign(member,{x:.3,z:4.1,y:0,work:0,stumble:0,dropFrom:null,vy:0})
-   Object.assign(live.squad[0],{x:.3,z:3.1,y:0,kit:1})
+   Object.assign(live.squad[0],{x:.3,z:3.1,y:0,kit:1,ammo:7,shells:2,rounds:1})
+   Object.assign(member,{ammo:0,shells:0,rounds:0})
   },recipient)
   await host.tap('#squadGive[data-slot="'+recipient+'"]')
   await shot(host,'give')
+  const gift=(page,key)=>page.locator('#squadSupplies [data-give="'+key+'"]')
+  const stocks=(key,a,b)=>Promise.all(pages.map(p=>p.waitForFunction(([key,x,y,id])=>
+   live.squad[0][key]===x&&live.squad.find(m=>m.slot===id)[key]===y,[key,a,b,recipient])))
+  await gift(host,'ammo').tap()
+  await stocks('ammo',6,1)
+  await gift(host,'ammo').tap()
+  await stocks('ammo',5,2)
+  await gift(host,'shells').tap()
+  await stocks('shells',1,1)
+  await gift(host,'rounds').tap()
+  await stocks('rounds',0,1)
+  await host.waitForSelector('#squadSupplies [data-give=rounds]:disabled')
+  await follower.waitForFunction(()=>document.querySelector('#guide').textContent.includes('ライフル弾'))
+  await follower.tap('#squadGive[data-slot="0"]')
+  await shot(follower,'give-ammo')
+  await gift(follower,'rounds').tap()
+  await stocks('rounds',1,0)
+  await follower.waitForSelector('#squadSupplies [data-give=rounds]:disabled')
+  await host.waitForSelector('#squadSupplies [data-give=rounds]:enabled')
+  await host.waitForFunction(()=>document.querySelector('#guide').textContent.includes('ライフル弾'))
+  stage='give first aid'
   await host.tap('#squadSupplies [data-give=kit]')
   await Promise.all(pages.map(p=>p.waitForFunction(id=>
    live.squad[0].kit===0&&live.squad.find(m=>m.slot===id).kit===2,recipient)))

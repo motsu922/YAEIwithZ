@@ -9,9 +9,9 @@ function field(size,seed=502){
  return g
 }
 
-function night(size){
+function night(size,seconds=DAY){
  const g=field(size),waves=[]
- for(let frame=1;frame<=DAY*60;frame++){
+ for(let frame=1;frame<=seconds*60;frame++){
   g.fire=50
   g.tick(dt)
   if(!g.enemies.length)continue
@@ -32,6 +32,15 @@ test('first night scales 42 arrivals per member without shortening the solo wave
    assert.deepEqual(wave?.kinds.slice().sort(),Array(size).fill(kinds).flat().sort(),`${size} player(s) at ${second}s`)
   }
  }
+})
+
+test('team waves continue past three and six minutes with increasing frequency',()=>{
+ const waves=night(2,2*DAY+60)
+ const minute=start=>waves.filter(w=>w.frame>start*60&&w.frame<=(start+60)*60)
+ const opening=minute(0),middle=minute(DAY),late=minute(2*DAY)
+ assert.ok(middle.length>opening.length,`wave counts: ${opening.length} then ${middle.length}`)
+ assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
+ for(const wave of [...middle,...late])assert.equal(wave.kinds.length,2)
 })
 
 test('late joins and disconnects resize the next wave, while a downed teammate still counts',()=>{

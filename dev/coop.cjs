@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,dist}=require('../simulation.js')
+const {start,DAY,SQUAD_SECONDS,dist}=require('../simulation.js')
 function field(n=2,trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))
  g.joinSquad([0,1,2,3].slice(0,n))
@@ -192,16 +192,78 @@ test('team light follows each active lantern, fading to zero at 6m, without chan
  solo.night=1
  assert.equal(solo.sight({x:0,z:16}),1)
 })
-test('only mobile campers must assemble at a lit fire after dawn. A wipe ends the run immediately',()=>{
+test('a lit camp at solo dawn does not end the team night, but a full wipe does',()=>{
  const {g,time,team:[a,b,c]}=field(3)
- g.t=DAY;g.fire=0
+ g.t=DAY-.01;g.fire=0
  Object.assign(a,{x:.3,z:3.1})
  Object.assign(c,{hp:0,down:1})
  time(1);assert.equal(g.result,'')
  g.fire=20;time(1);assert.equal(g.result,'')
  Object.assign(b,{x:-.9,z:4.1})
- time(1);assert.equal(g.result,'win')
+ time(1);assert.equal(g.result,'')
+ assert.ok(g.t>DAY&&!g.dawn)
+ assert.equal(g.night,1)
+ Object.assign(a,{hp:0,down:1})
+ time(1);assert.equal(g.result,'')
+ Object.assign(b,{hp:0,down:1})
+ time(1);assert.equal(g.result,'lose')
+ const end=g.t
+ time(30);assert.equal(g.t,end)
  const empty=field()
  empty.team.forEach(m=>m.hp=0)
  empty.time(1);assert.equal(empty.g.result,'lose')
+})
+test('helicopter rescues the last survivor anywhere at ten minutes, but never after a wipe',()=>{
+ assert.equal(SQUAD_SECONDS,600)
+ for(const wipe of [false,true]){
+  const {g,time,team:[a,b]}=field()
+  Object.assign(a,{hp:0,down:1})
+  Object.assign(b,{x:19,z:19})
+  g.fire=0;g.t=SQUAD_SECONDS-1
+  time(59)
+  assert.ok(g.t>=599&&g.t<600)
+  assert.equal(g.result,'')
+  if(wipe)Object.assign(b,{hp:0,down:1})
+  time(1)
+  assert.equal(g.result,wipe?'lose':'win')
+  assert.ok(Math.abs(g.t-600)<1e-7)
+ }
+})
+test('solo still needs a lit fire for rescue at dawn',()=>{
+ const g=start()
+ g.t=DAY-.01;g.fire=0
+ g.tick(1/60)
+ assert.ok(g.dawn)
+ assert.equal(g.night,0)
+ assert.equal(g.result,'')
+ g.fire=20
+ g.tick(1/60)
+ assert.equal(g.result,'win')
+})
+test('looted supplies return every 60 seconds only in co-op',()=>{
+ function loot(g){
+  const {x,z}=g.p
+  for(const item of g.items.slice()){
+   Object.assign(g.p,{x:item.x,z:item.z,work:0,oil:0})
+   g.action('use')
+  }
+  Object.assign(g.p,{x,z})
+  assert.equal(g.items.length,0)
+ }
+ const team=field().g,solo=start()
+ loot(team);loot(solo)
+ for(let frame=1;frame<=120*60+1;frame++){
+  for(const g of [team,solo]){
+   g.fire=50
+   g.tick(1/60)
+   g.enemies.length=0
+  }
+  assert.equal(solo.items.length,0)
+  // Repeated 1/60 increments may reach a whole minute one frame late.
+  if(frame%3600===1&&frame>1){
+   assert.ok(team.items.length>0)
+   assert.equal(new Set(team.items.map(i=>i.id)).size,team.items.length)
+   loot(team)
+  }else if(frame%3600!==0)assert.equal(team.items.length,0)
+ }
 })

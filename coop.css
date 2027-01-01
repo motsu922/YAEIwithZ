@@ -69,6 +69,7 @@
 #squadRoster b{font:700 19px var(--digits)}
 #squadRoster .occupied{color:var(--seat);background:#091218;border:1px solid #ffffff25;border-top:2px solid var(--seat)}
 #squadRoster .own{color:#081214;background:var(--seat)}
+body:is([data-mode=squadRescue],[data-mode=squadEnd]) :is(#hud,#system,#pain,#bloodLens){display:none!important}
 #squadResult div{display:grid;grid-template-columns:1fr auto;gap:10px;background:#070e125e;padding:13px;margin-bottom:16px;align-items:center}
 #squadResult b{color:var(--gold);font:700 21px var(--digits);text-align:right}
 #squadTallies{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:5px;margin:-6px 0 16px;padding:0;list-style:none}

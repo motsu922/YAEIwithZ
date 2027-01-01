@@ -64,10 +64,10 @@ const ZSquad=(()=>{
   const turn=o.dest.a-o.a
   o.a+=Math.atan2(Math.sin(turn),Math.cos(turn))*.57
  }
- const effects=keys('turned contained friendly grenade flashbang hurt breach shot swing counter hit drip wallHit snarl pickup light heal roll hammer build roar')
+ const effects=keys('turned contained friendly grenade flashbang hurt breach shot swing counter hit drip wallHit snarl pickup light heal roll hammer build roar restock')
  function playEvent(e,slot,emit){
   if(e.type==='pickup'&&e.recipient===slot){emit(e);return}
-  if(e.slot===slot||['friendly','turned','contained'].includes(e.type)||e.type==='roar'||['wallHit','snarl','breach','hit','swing','shot','drip','grenade','flashbang'].includes(e.type))emit(e)
+  if(e.slot===slot||['friendly','turned','contained'].includes(e.type)||e.type==='roar'||e.type==='restock'||['wallHit','snarl','breach','hit','swing','shot','drip','grenade','flashbang'].includes(e.type))emit(e)
  }
  function acceptFx(e,slot,emit){
   if(!e||!effects.includes(e.type))return
@@ -465,7 +465,7 @@ const ZSquad=(()=>{
      if(!link.burst)link.first=null
     }
     game.tick(dt,input,controls)
-    if(waiting&&game.t>=ZGame.DAY){conn.lock();waiting=null}
+    if(waiting&&game.t>=ZGame.SQUAD_SECONDS){conn.lock();waiting=null}
     if(me.hp&&game.p!==me){
      game.select(me);game.near=game.nearby();game.radar(0)
     }
@@ -486,14 +486,18 @@ const ZSquad=(()=>{
    friendlyDown=0
    ui.hud(game.squad,conn.slot,syncing,waitSeconds)
   }
-  function finish(){
+  function finish(deferResult=false){
    if(finished)return
    finished=true
    conn.lock()
    const cleared=Number(game.result==='win'),kills=game.kills
-   const seconds=Math.min(ZGame.DAY,Math.floor(game.t))
-   ui.finish(!!cleared,kills,seconds,game.squad,conn.slot)
+   const seconds=Math.min(ZGame.SQUAD_SECONDS,Math.floor(game.t))
+   // End networking and record the result now, even during the helicopter flyby.
+   const reveal=()=>ui.finish(!!cleared,kills,seconds,game.squad,conn.slot)
+   if(deferResult)ui.hideHud()
+   else reveal()
    ZTeamRank.finish({id:matchId,score:seconds*10+100*kills+2500*cleared,seconds,kills,cleared,size:peak},conn.slot===0)
+   return reveal
   }
   ui.init({connect,start,give,revive,leave,solo,stopDrop,refresh:()=>conn?.refresh?.(),accepting:()=>!!(waiting&&game)})
   ZTeamRank.init()

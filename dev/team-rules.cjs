@@ -26,6 +26,9 @@ const result=(id,fields={})=>({
  ...put(score(id),{score:int(5100),seconds:int(180),kills:int(8),cleared:int(1),size:int(4),...fields}),
  updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]
 })
+const survival=(seconds,cleared=0,kills=8,size=2)=>({
+ seconds:int(seconds),cleared:int(cleared),kills:int(kills),size:int(size),score:int(seconds*10+kills*100+cleared*2500)
+})
 const rename=(id,name)=>({update:{name:root+score(id),fields:name?{nickname:str(name)}:{}},
  updateMask:{fieldPaths:['nickname']},currentDocument:{exists:true}})
 async function commit(uid,...writes){
@@ -50,8 +53,20 @@ async function rules(){
   {size:int(1)},{size:int(5)},{size:{doubleValue:2.1}},{score:int(5101)},
   {seconds:int(179),score:int(5090)},{seconds:int(181),score:int(5110)},
   {cleared:int(2),score:int(7600)},{kills:int(-1),score:int(4200)},
+  survival(-1),survival(601),survival(599,1),survival(601,1),survival(600,0,600*4*2+1),
+  {...survival(600),score:int(9300)},{...survival(600,1),score:int(6800)},
+  {...survival(599),seconds:{doubleValue:599.5},score:int(5995+800)},
   {seconds:int(0),cleared:int(0),size:int(2),kills:int(9),score:int(900)}
  ])assert(!await commit(host,own(id),result(id,invalid)),JSON.stringify(invalid))
+ for(const [seconds,cleared] of [[180,0],[181,0],[599,0],[600,0],[600,1]]){
+  const run=random()
+  assert(await commit(host,own(run),result(run,survival(seconds,cleared))),'survival seconds '+seconds+' cleared '+cleared)
+  const {fields}=await (await read(score(run))).json()
+  assert.equal(Number(fields.seconds.integerValue),seconds)
+  assert.equal(Number(fields.cleared.integerValue),cleared)
+  assert(!await commit(guest,rename(run,'Other')))
+  assert(await commit(host,del(score(run)),del(owner(run))))
+ }
  assert(await commit(host,own(id),result(id)))
  const other=random()
  assert(await commit(guest,own(other,guest),result(other,{seconds:int(0),cleared:int(0),size:int(2),kills:int(1),score:int(100)})))
@@ -83,6 +98,6 @@ async function rules(){
  assert.equal((await read(score(id))).status,404)
  assert.equal((await read(score(other))).status,200)
  assert(await commit(guest,del(owner(other)),del(score(other))))
- console.log('OK: separate team board, anonymous paired creation, one-night scores, public privacy, nickname edits and owner-only removal')
+ console.log('OK: separate team board, anonymous paired creation, 600s rescue and legacy victories, public privacy, nickname edits and owner-only removal')
 }
 rules().catch(e=>{console.error(e);process.exitCode=1})

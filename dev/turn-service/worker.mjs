@@ -18,7 +18,8 @@ const turnURLs=new Set([
 ])
 const maxBytes=256
 const quotaName='yaei-realtime-v1'
-const ttl=600
+// The first pair can already be relaying while the other seats fill.
+const ttl=900 // 10 minutes of play plus 5 for lobby and reconnect pauses.
 
 async function requestBody(request){
  if(!request.body||Number(request.headers.get('content-length'))>maxBytes)return null

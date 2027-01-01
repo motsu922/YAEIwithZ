@@ -77,7 +77,7 @@ test('approved CORS preflight only, no credential generation',async t=>{
  assert.equal(calls.length,0)
 })
 
-test('issues 600-second credentials only after the exact authenticated seat check',async t=>{
+test('issues 900-second credentials only after the exact authenticated seat check',async t=>{
  const {send,calls,ips,seats}=fixture(t)
  const r=await send()
  assert.equal(r.status,200)
@@ -95,7 +95,7 @@ test('issues 600-second credentials only after the exact authenticated seat chec
  assert.deepEqual(JSON.parse(check.body),{documents:[path]})
  assert.equal(check.headers.Authorization,auth)
  assert.equal(turn.url,'https://rtc.live.cloudflare.com/v1/turn/keys/unit-test/credentials/generate-ice-servers')
- assert.deepEqual(JSON.parse(turn.body),{ttl:600})
+ assert.deepEqual(JSON.parse(turn.body),{ttl:900})
  assert.equal(turn.headers.Authorization,'Bearer dummy-token')
  assert.equal(seats.length,1)
  assert.equal(ips.length,1)

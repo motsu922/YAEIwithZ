@@ -27,7 +27,7 @@ node local-smoke.cjs
 
 1. ゲームは `POST /ice` に `Authorization: Bearer <Firebase ID トークン>` と JSON の `{"room":"<32桁の小文字16進数>","slot":2}` を送ります。席番号は 1〜3 の整数です。
 2. Worker は送信元の IP ごとにリクエスト数を制限します。本人のトークンで [Firestore の batchGet](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/batchGet) を実行し、`zRooms/{room}/status/relay{slot}` を読み取れるか確認します。ルール上、該当する接続の手続き中のホストと参加者だけが読める仮想パスです。指定パスと完全に一致する `missing` が 1 件だけ返ったときに発行を許可します。管理者権限は使いません。
-3. 部屋と席の組み合わせごとにも発行数を制限します。[Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/) の短期認証情報をその都度発行し、10分間有効な `iceServers` だけを返します。長期鍵は Worker の Secrets に置きます。
+3. 部屋と席の組み合わせごとにも発行数を制限します。[Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/) の短期認証情報をその都度発行し、15分間有効な `iceServers` だけを返します。接続後に待機・再接続で合計5分以上を使うと、10分の試合中に期限を迎えることがあります。長期鍵は Worker の Secrets に置きます。
 
 Worker の障害時は、運用者がライブログで `relay-guard` と固定のエラー分類や HTTP ステータスを確認できます。認証情報、招待コード、IP、通信量はログに出力しません。リクエストとレスポンスの本文は保存せず、回数制限のキーにはハッシュ値を使います。許可するブラウザの配信元は YAEI の Hosting 2 ドメインと `https://motsu922.github.io` です。利用先は `turn.cloudflare.com` の指定ポートに限定します。
 

@@ -236,6 +236,39 @@ async function main(){
     document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
   }
+  async function rescue(host){
+   stage='still night after the solo rescue time'
+   const tallies=await host.evaluate(()=>{
+    live.fire=40;live.enemies.length=0;live.t=181
+    const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1],[-3.55,3.1]]
+    for(const m of live.squad)if(m.hp>0)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
+    return live.squad.map(m=>m.kills)
+   })
+   const kills=tallies.reduce((a,b)=>a+b,0)
+   await Promise.all(pages.map(p=>p.waitForFunction(()=>live.t>181&&live.night===1&&
+    !live.result&&!endCount&&document.body.dataset.mode==='play')))
+   stage='ten-minute helicopter rescue away from camp'
+   await host.evaluate(()=>{
+    const survivor=live.squad.slice().reverse().find(m=>m.hp>0)
+    Object.assign(survivor,{x:0,z:11,y:0})
+    live.enemies.length=0;live.t=599.7
+   })
+   await Promise.all(pages.map(async p=>{
+    await p.waitForSelector('body[data-mode=squadRescue]')
+    if(p===host){
+     await p.waitForTimeout(2600)
+     assert.equal(await p.getAttribute('body','data-mode'),'squadRescue')
+     await shot(p,dropin?'dropin-helicopter':'helicopter')
+    }
+    await p.waitForSelector('body[data-mode=squadEnd] #squadHome')
+    assert.deepEqual(await p.locator('#squadResult > div > b').allTextContents(),[String(kills),'10:00'])
+    assert.deepEqual(await p.locator('#squadTallies .squadKills').allTextContents(),tallies.map(String))
+   }))
+   const results=await Promise.all(pages.map(p=>p.evaluate(()=>teamResult)))
+   assert.equal(results.filter(r=>r.host).length,1)
+   assert.ok(results.every(({row})=>row.id===results[0].row.id&&row.size===pages.length&&row.cleared===1&&
+    row.seconds===600&&row.kills===kills&&row.score===8500+100*kills))
+  }
   async function checkPeers(expected){
    if(!rtc)return
    const counts=await Promise.all(pages.map(p=>p.evaluate(()=>[invalidRtc,rtcCount,relayRequests])))
@@ -375,20 +408,12 @@ async function main(){
    try{
     await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z>z+.4,z)))
    }finally{await guest.keyboard.up('s')}
+   await rescue(host)
    stage='drop-in rescue without solo score'
-   await host.evaluate(()=>{
-    live.fire=40;live.enemies.length=0;live.t=ZGame.DAY-.15
-    const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1]]
-    for(const m of live.squad)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
-   })
-   await Promise.all(pages.map(p=>p.waitForSelector('#squadHome')))
    for(const p of pages){
     assert.equal(await p.innerText('#squadTitle'),'生還')
     assert.deepEqual(await p.evaluate(()=>[endCount,rankCalls,localStorage.getItem('yaeiwithz.v2.best')]),[1,0,null])
    }
-   const results=await Promise.all(pages.map(p=>p.evaluate(()=>teamResult)))
-   assert.equal(results.filter(r=>r.host).length,1)
-   assert.ok(results.every(({row})=>row.id===results[0].row.id&&row.size===pages.length&&row.cleared===1&&row.score>=4300))
    await verifyResult(host,guest)
    for(const p of pages.slice().reverse())await p.tap('#squadHome')
    assert(traffic.every(count=>count()>0))
@@ -723,13 +748,8 @@ async function main(){
   await follower.waitForSelector('#squadWatch')
   assert(await follower.isHidden('#fight'))
   await shot(follower,'spectator')
+  await rescue(host)
   stage='shared rescue'
-  await host.evaluate(()=>{
-   live.fire=40;live.enemies.length=0;live.t=ZGame.DAY-.15
-   const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1]]
-   for(const m of live.squad)if(m.hp>0)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
-  })
-  await Promise.all(pages.map(p=>p.waitForSelector('#squadHome')))
   await shot(host,'rescue')
   const result=await host.innerText('#squadResult')
   for(const page of pages){

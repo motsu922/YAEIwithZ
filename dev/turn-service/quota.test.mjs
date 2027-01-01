@@ -128,8 +128,8 @@ test('watchdog keeps checking an idle relay and stops when its grants expire',as
  }
  assert.equal(f.revokes.length,0)
  f.restart()
- while(f.alarm&&f.now<started+660_000)await f.wake()
- assert.ok(f.now>=started+600_000)
+ while(f.alarm&&f.now<started+960_000)await f.wake()
+ assert.ok(f.now>=started+900_000)
  assert.equal(f.alarm,null)
  assert.equal(f.revokes.length,0)
 })
@@ -210,8 +210,11 @@ test('concurrent admission respects the shared 36-grant cap and expiry frees slo
  f.restart()
  assert.equal((await f.issue()).status,429)
  f.now+=610_000
+ assert.equal((await f.issue()).status,429)
+ const reads=f.reads
+ f.now+=300_000
  assert.equal((await f.issue()).status,200)
- assert.equal(f.reads,2)
+ assert.equal(f.reads,reads+1)
  assert.equal(f.grants,37)
  assert.equal(f.revokes.length,0)
 })

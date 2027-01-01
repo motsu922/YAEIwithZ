@@ -11,14 +11,16 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 async function pair({holdInitial=false,publicMatch=false}={}){
  let now=1000
  function peer(slot){
-  const p={out:[]},listeners={}
+  const p={out:[],notices:0},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
    init(api){p.api=api},lobby(){},play(){p.playing=true},
    hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
+   finish(win,kills,seconds){p.result={win,kills,seconds}},
    error(why){assert.fail('Seat '+slot+' failed: '+why)}
   }
+  const ZTeamRank={init(){},finish(record,submit){p.record=record;p.submit=submit}}
   const ZCoopNet={async open({onMessage,onPeers}){
    p.join=()=>onPeers([0,1])
    p.receive=data=>onMessage(1-slot,data)
@@ -29,12 +31,12 @@ async function pair({holdInitial=false,publicMatch=false}={}){
    }}
   }}
   const controller=vm.runInNewContext(source,{
-   document,ZGame,ZSquadUI,ZCoopNet,ZTeamRank:{init(){}},AbortController,addEventListener(){},
+   document,ZGame,ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
    performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
   p.engine=controller.init({view:{obstacles:[]},standardize:()=>false,
-   emit(){},notify(){},begin(game){p.game=game}})
+   emit(e){if(e.type==='restock')p.notices++},notify(){},begin(game){p.game=game}})
   return p
  }
  const host=peer(0),guest=peer(1)
@@ -64,6 +66,35 @@ async function pair({holdInitial=false,publicMatch=false}={}){
  assert.equal(guest.game.p.slot,1)
  return {host,guest,step}
 }
+
+test('all nine supply drops refill only picked sites and notify both players',async()=>{
+ const {host,guest,step}=await pair()
+ step(10)
+ const g=host.game,initial=g.items.length
+ const fixed=g.items.find(i=>i.kind==='food')
+ const box=g.items.find(i=>i.weapon==='rifle')
+ let prev=box
+ for(let minute=1;minute<=9;minute++){
+  g.enemies.length=0;g.fire=40
+  g.items.splice(g.items.indexOf(prev),1)
+  g.t=60*minute-.15
+  step(6)
+  assert.equal(guest.game.items.length,initial-1)
+  step(9)
+  assert.equal(g.items.length,initial)
+  const current=g.items.find(i=>i.x===box.x&&i.z===box.z)
+  assert.equal(current.weapon,box.weapon)
+  assert.notEqual(current.id,prev.id)
+  for(const peer of [host,guest]){
+   assert.equal(peer.notices,minute)
+   assert.equal(peer.game.items.length,initial)
+   assert.ok(peer.game.items.some(i=>i.id===fixed.id))
+   assert.ok(peer.game.items.some(i=>i.id===current.id))
+   assert.ok(!peer.game.items.some(i=>i.id===prev.id))
+  }
+  prev=current
+ }
+})
 
 test('a connected guest must send input before the host starts the night',async()=>{
  const {host,guest,step}=await pair()
@@ -192,6 +223,44 @@ test('fire goes out and can be relit for all peers even with team lanterns on',a
   assert.equal(game.blackout,false)
   assert.ok(game.fire>47&&game.fire<48)
   assert.equal(game.sight({x:game.p.x+2,z:game.p.z}),1)
+ }
+})
+
+test('guest sees the same resupply, extended night clock and helicopter rescue as the host',async()=>{
+ const {host,guest,step}=await pair()
+ step(30)
+ const g=host.game
+ g.items.length=0
+ g.t=59.8
+ step(6)
+ assert.equal(guest.game.items.length,0)
+ step(24)
+ const items=game=>Array.from(game.items,i=>[i.id,i.kind])
+ assert.ok(g.items.length>0)
+ assert.deepEqual(items(guest.game),items(g))
+ g.t=2*ZGame.DAY-.1
+ step(24)
+ for(const {game} of [host,guest]){
+  assert.ok(game.t>2*ZGame.DAY)
+  assert.equal(game.night,1)
+  assert.equal(game.result,'')
+ }
+ assert.ok(Math.abs(g.t-guest.game.t)<.06)
+ g.fire=0
+ g.t=ZGame.SQUAD_SECONDS-.2
+ step(6)
+ assert.equal(guest.game.result,'')
+ step(18)
+ assert.equal(g.result,'win')
+ assert.equal(guest.game.result,'win')
+ assert.equal(guest.game.t,g.t)
+ assert.ok(Math.abs(g.t-600)<1e-7)
+ for(const peer of [host,guest]){
+  peer.engine.finish()
+  assert.deepEqual(peer.result,{win:true,kills:0,seconds:600})
+  assert.equal(peer.record.seconds,600)
+  assert.equal(peer.record.cleared,1)
+  assert.equal(peer.submit,peer===host)
  }
 })
 

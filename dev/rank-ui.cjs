@@ -7,43 +7,80 @@ assert.equal(url.hostname,'127.0.0.1')
 async function main(){
  const browser=wk?await webkit.launch():await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader']})
  try{
-  const page=await browser.newPage({locale:'ja-JP',hasTouch:wk,isMobile:wk,viewport:wk?{width:375,height:812}:{width:1240,height:720}})
+  const page=await browser.newPage({locale:'ja-JP',hasTouch:wk,isMobile:wk,serviceWorkers:'block',viewport:wk?{width:375,height:812}:{width:1240,height:720}})
   const errors=[],writes=[]
   page.on('pageerror',e=>errors.push(String(e)))
   const legacy={name:'zScores/abcdef987654',fields:{score:{integerValue:'200'},kills:{integerValue:'1'},seconds:{integerValue:'10'},cleared:{integerValue:'0'}}}
-  let mine=null,auth=0,interrupt=false
+  const scores=new Map(),owners=new Map()
+  let auth=0,interrupt=false
+  const idOf=path=>path.split('/').pop()
+  const value=doc=>Number(doc.fields.score.integerValue)
+  const anonymous=doc=>!('nickname' in doc.fields)&&!('xHandle' in doc.fields)
   await page.route('**/*',async route=>{
    const request=route.request(),dest=new URL(request.url())
-   if(dest.origin===url.origin)return route.continue()
-   const reply=(json,status=200)=>route.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'POST,GET,OPTIONS'}})
+   if(dest.origin===url.origin&&request.method()==='GET'&&dest.pathname.startsWith(url.pathname))return route.continue()
+   const reply=(json,status=200)=>route.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Allow-Methods':'POST,GET,OPTIONS'}})
    if(request.method()==='OPTIONS')return reply({})
    if(['securetoken.googleapis.com','identitytoolkit.googleapis.com'].includes(dest.hostname)){
     auth++
     return reply({localId:'test',user_id:'test',idToken:'mock',id_token:'mock',refreshToken:'mock',refresh_token:'mock'})
    }
    if(dest.hostname==='firestore.googleapis.com'){
-    if(dest.pathname.endsWith(':runQuery'))return reply((mine?[mine,legacy]:[legacy]).map(document=>({document})))
-    if(dest.pathname.includes('/zScores/'))return mine?reply(mine):reply({},404)
+    if(dest.pathname.endsWith(':runQuery')){
+     const rows=[...scores.values(),legacy].sort((a,b)=>value(b)-value(a))
+     return reply(rows.map(document=>({document})))
+    }
+    if(request.method()==='GET'){
+     if(dest.pathname.endsWith('/zOwners/test/runs')){
+      const size=Number(dest.searchParams.get('pageSize'))
+      if(size<1||size>25||await request.headerValue('authorization')!=='Bearer mock')return reply({},403)
+      return reply({documents:[...owners.values()].slice(0,size)})
+     }
+     if(dest.pathname.endsWith('/zOwners/test'))return reply({},404)
+     const doc=(dest.pathname.includes('/zScores/')?scores:owners).get(idOf(dest.pathname))
+     return doc?reply(doc):reply({},404)
+    }
     if(dest.pathname.endsWith(':commit')){
      const ops=request.postDataJSON().writes
      if(interrupt)return reply({},503)
+     if(await request.headerValue('authorization')!=='Bearer mock')return reply({},403)
      writes.push(ops)
-     const op=ops.find(w=>(w.delete||w.update.name).includes('/zScores/'))
-     if(op.delete)mine=null
-     else if(op.updateMask){
-      for(const key of op.updateMask.fieldPaths)delete mine.fields[key]
-      Object.assign(mine.fields,op.update.fields)
-     }else mine=op.update
+     for(const op of ops){
+      const path=op.delete||op.update.name,id=idOf(path)
+      if(!/^[0-9a-f]{32}$/.test(id))errors.push('Invalid attempt id')
+      const isScore=path.endsWith('/zScores/'+id)
+      if(!isScore&&!path.endsWith('/zOwners/test/runs/'+id))errors.push('Unexpected owner path')
+      const docs=isScore?scores:owners,existing=docs.get(id)
+      if(op.delete)docs.delete(id)
+      else if(op.updateMask&&existing){
+       for(const key of op.updateMask.fieldPaths)delete existing.fields[key]
+       Object.assign(existing.fields,op.update.fields)
+      }else{
+       if(existing)errors.push('Previous attempt overwritten')
+       docs.set(id,op.update)
+      }
+     }
+     if(scores.size!==owners.size||[...scores.keys()].some(id=>!owners.has(id)))errors.push('Unpaired score and private owner')
      return reply({})
     }
    }
    errors.push('Unexpected request to '+dest.hostname)
    await route.abort()
   })
-  await page.addInitScript(()=>localStorage.setItem('yaeiwithz.v2.best',JSON.stringify({score:320,seconds:12,kills:2,cleared:0})))
+  await page.addInitScript(()=>{
+   if(!localStorage.getItem('yaeiwithz.v2.best'))localStorage.setItem('yaeiwithz.v2.best',JSON.stringify({score:320,seconds:12,kills:2,cleared:0}))
+  })
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
   const name=page.locator('#rankName'),x=page.locator('#rankX'),post=page.locator('#postBest'),own=page.locator('.rankRow.mine span:nth-child(2)')
+  const picker=page.locator('#rankPick')
+  const close=()=>page.click('#ranking header button')
+  const choose=async id=>{
+   await picker.selectOption(id)
+   await page.waitForSelector('#rankName:enabled')
+   await own.waitFor()
+   assert.equal(await picker.inputValue(),id)
+  }
   const open=async()=>{
    await page.click('#intro .openRanks')
    await page.waitForSelector('#rankName:enabled')
@@ -79,6 +116,8 @@ async function main(){
   assert(await post.isEnabled())
   await post.click()
   await own.waitFor()
+  assert.equal(scores.size,1)
+  const [[firstId,mine]]=scores
   assert.match(await own.textContent(),/月夜の山猫/)
   assert.equal(mine.fields.nickname.stringValue,'月夜の山猫')
   assert.equal(mine.fields.xHandle.stringValue,'night_fox17')
@@ -118,40 +157,92 @@ async function main(){
   await post.click()
   await page.waitForSelector('#rankName:enabled')
   assert.equal(mine.fields.xHandle.stringValue,'Zcamp_1')
-  await page.click('#ranking header button')
-  // Simulate a failed write, followed by a reconnect and a higher best.
+  await close()
+  // Two distinct attempts with the same score must survive a failed upload and reload.
   const finish=seconds=>page.evaluate(t=>ZRank.finish({seconds:0,t,totalKills:0,kills:4,day:1,result:'lose'}),seconds)
   interrupt=true
-  await finish(24)
-  await page.waitForFunction(()=>document.querySelector('#postBest').textContent==='再接続')
-  assert.equal(mine.fields.score.integerValue,'320')
+  for(let i=0;i<2;i++){
+   const failed=page.waitForResponse(r=>r.url().endsWith(':commit')&&r.status()===503)
+   await finish(24)
+   await failed
+   await page.waitForFunction(()=>document.querySelector('#postBest').textContent==='再接続')
+  }
+  assert.equal(scores.size,1)
+  assert.equal(value(mine),320)
   interrupt=false
-  await page.evaluate(()=>window.dispatchEvent(new Event('online')))
-  await page.waitForFunction(()=>!localStorage.getItem('yaeiwithz.v2.best.pending'))
+  await page.reload()
+  await page.waitForSelector('#start:enabled')
   await open()
-  assert.equal(mine.fields.score.integerValue,'640')
-  assert.equal(mine.fields.xHandle.stringValue,'Zcamp_1')
-  assert.equal(mine.fields.nickname.stringValue,'月夜の山猫')
-  assert.deepEqual(writes.at(-1)[0].updateMask.fieldPaths,['score','kills','seconds','cleared'])
+  await page.waitForSelector('#rankPick option:nth-child(3)',{state:'attached'})
+  await own.waitFor()
+  assert.equal(scores.size,3)
+  const ties=[...scores].filter(([,doc])=>value(doc)===640)
+  assert.equal(ties.length,2)
+  assert(ties.every(([,doc])=>anonymous(doc)))
+  const latest=await picker.inputValue()
+  assert(ties.some(([id])=>id===latest))
+  assert.equal(await name.inputValue(),'')
+  assert.equal(await x.inputValue(),'')
+  await choose(firstId)
+  assert.equal(await name.inputValue(),'月夜の山猫')
+  assert.equal(await x.inputValue(),'@Zcamp_1')
+  // Edit one of the tied scores without changing the other or the original entry.
+  const [earlier]=ties.find(([id])=>id!==latest)
+  await choose(earlier)
+  await name.fill('星')
+  await x.fill('sky_9')
+  await post.click()
+  await page.waitForSelector('#rankName:enabled')
+  assert.equal(scores.get(earlier).fields.nickname.stringValue,'星')
+  assert.equal(scores.get(earlier).fields.xHandle.stringValue,'sky_9')
+  assert(anonymous(scores.get(latest)))
+  await page.click('#stayAnon')
+  await page.waitForSelector('#rankName:enabled')
+  assert(anonymous(scores.get(earlier)))
+  assert.equal(await name.inputValue(),'')
+  assert.equal(await x.inputValue(),'')
+  // A new run always starts anonymous, even if the previous editor had an unsaved draft.
+  for(const seconds of [24,8]){
+   const ids=new Set(scores.keys())
+   await name.fill('未公開')
+   await x.fill('no_publish')
+   await close()
+   await finish(seconds)
+   await open()
+   await own.waitFor()
+   const id=await picker.inputValue()
+   assert.equal(scores.size,ids.size+1)
+   assert(!ids.has(id))
+   assert.equal(value(scores.get(id)),400+10*seconds)
+   assert(anonymous(scores.get(id)))
+   assert.equal(await name.inputValue(),'')
+   assert.equal(await x.inputValue(),'')
+  }
+  assert.equal(scores.get(firstId).fields.xHandle.stringValue,'Zcamp_1')
+  assert.equal(scores.get(firstId).fields.nickname.stringValue,'月夜の山猫')
+  assert.equal(value(scores.get(firstId)),320)
   await page.click('#unpost')
   await page.click('#unpost')
   await page.waitForSelector('#rankName:enabled')
   assert.equal(await own.count(),0)
-  assert.equal(mine,null)
+  assert.equal(scores.size,0)
+  assert.equal(owners.size,0)
   const count=writes.length
-  await page.click('#ranking header button')
+  await close()
   await finish(100)
   await open()
-  assert.equal(mine,null)
+  assert.equal(scores.size,0)
   assert.equal(writes.length,count)
   assert.equal(await name.inputValue(),'')
   assert.equal(await x.inputValue(),'')
   await post.click()
   await own.waitFor()
-  assert.equal(mine.fields.score.integerValue,'1400')
-  assert(!mine.fields.nickname&&!mine.fields.xHandle)
+  assert.equal(scores.size,1)
+  const [resumed]=scores.values()
+  assert.equal(value(resumed),1400)
+  assert(anonymous(resumed))
   assert.deepEqual(errors,[])
-  console.log('OK: seven languages, opt-in nickname, X profile links, anonymous fallback, retry, deletion, restart, no external requests')
+  console.log('OK: seven languages, separate attempts, opt-in nickname and X per score, retry after reload, deletion, restart, no external requests')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

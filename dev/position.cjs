@@ -6,8 +6,9 @@ const source=fs.readFileSync(__dirname+'/../scores.js','utf8')
 const base='projects/yaei-wild-camp-922/databases/(default)/documents/zScores/'
 const stamp='2027-01-01T01:02:03.123456Z'
 const entry=(n,value=100)=>({name:base+String(n).padStart(32,'0'),fields:{score:{integerValue:String(value)}}})
+const idOf=doc=>doc.name.split('/').pop()
 function client(docs=[],self,modify){
- let session=self&&{id:self.name.split('/').pop()},signups=0
+ let session=self&&{id:idOf(self)},signups=0
  const requests=[]
  const localStorage={getItem(){return session&&JSON.stringify(session)},setItem(k,v){session=JSON.parse(v)}}
  const fetch=async(url,opts)=>{
@@ -40,24 +41,46 @@ function client(docs=[],self,modify){
   crypto,URLSearchParams,AbortController,setTimeout,clearTimeout})
  return {api,requests,signups:()=>signups}
 }
-test('an unpublished comparison includes one player and never creates an identity',async()=>{
+test('an unpublished comparison includes one attempt and never creates an identity',async()=>{
  const x=client()
  assert.deepEqual({...await x.api.position(0)},{rank:1,total:1,registered:false})
  assert.equal(x.signups(),0)
 })
-test('the first automatic save is counted once without a separate identity',async()=>{
+test('a legacy save without a run ID still compares against the stable ID',async()=>{
  const x=client([entry(1,500),entry(2,320)])
  await x.api.publish({score:320,seconds:12,kills:2,cleared:0})
  assert.deepEqual({...await x.api.position(320)},{rank:2,total:3,registered:true})
  assert.equal(x.signups(),1)
 })
-test('ties, the page boundary and an older personal best on a later page',async()=>{
+test('the selected attempt counts once alongside earlier equal and higher scores, including the legacy ID',async()=>{
+ for(const legacyScore of [100,800]){
+  const legacy=entry(1,legacyScore),higher=entry(2,400),tied=entry(3,100),run=entry(4,100)
+  const x=client([legacy,higher,tied,run],legacy)
+  const result=await x.api.position(100,()=>true,idOf(run))
+  assert.deepEqual({...result},{rank:legacyScore===100?2:3,total:4,registered:true})
+  assert.equal(x.signups(),0)
+ }
+})
+test('a pending attempt is not registered just because an earlier score belongs to the same browser',async()=>{
+ const legacy=entry(1,800)
+ const x=client([legacy,entry(2,100),entry(3,100)],legacy)
+ assert.deepEqual({...await x.api.position(100,()=>true,idOf(entry(4)))},{rank:2,total:4,registered:false})
+ assert.equal(x.signups(),0)
+})
+test('a zero-point game over can be published and tied with a previous zero',async()=>{
+ const prior=entry(1,0),rid=idOf(entry(3))
+ const x=client([prior,entry(2,70)])
+ await x.api.publish({id:rid,score:0,seconds:0,kills:0,cleared:0})
+ assert.deepEqual({...await x.api.position(0,()=>true,rid)},{rank:2,total:3,registered:true})
+ assert.equal(x.signups(),1)
+})
+test('ties, page boundaries and a selected run on a later page than the legacy ID',async()=>{
  for(const size of [24,25,26,51,500,501]){
   const docs=Array.from({length:size},(_,i)=>entry(i,i%2?100:400))
   const mine=docs.at(-1)
   mine.fields.score.integerValue='2000'
-  const x=client(docs,mine)
-  const result=await x.api.position(100)
+  const x=client(docs,docs[0])
+  const result=await x.api.position(100,()=>true,idOf(mine))
   assert.deepEqual({...result},{rank:1+Math.ceil((size-1)/2),total:size,registered:true})
   assert.equal(x.requests.length,1+Math.floor(size/25))
   assert.equal(x.signups(),0)

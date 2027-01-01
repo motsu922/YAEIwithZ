@@ -310,7 +310,15 @@ function run(strategy, seed) {
         attack = (strategy === 'hold' && Math.hypot(x,z) < .5) || g.nearest < 2.295
       }
     }
-    g.tick(dt, {x, z, attack})
+    // Steer the test player's axe toward the nearest threat as a player
+    // would with a direct click. The attack button no longer turns for us.
+    let aim
+    if (attack && strategy !== 'hold') {
+      const target = g.enemies.filter(e => !e.dead)
+        .sort((a, b) => dist(p, a) - dist(p, b))[0]
+      if (target) aim = Math.atan2(target.x - p.x, target.z - p.z)
+    }
+    g.tick(dt, {x, z, attack, aim})
     assert(Number.isFinite(p.x+p.z+p.hp+p.food+p.stamina))
     assert(p.hp >= 0 && p.hp <= 100 && p.stamina >= 0 && p.stamina <= 100)
   }

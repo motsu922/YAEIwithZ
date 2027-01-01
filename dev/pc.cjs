@@ -77,6 +77,16 @@ async function desktop(page) {
  await page.waitForSelector('body[data-mode=play]',{state:'attached',timeout:3000})
  await advance(100)
  assert(await page.evaluate(t=>live.t>t,time))
+ await key.press('Digit1')
+ await page.evaluate(()=>Object.assign(live.p,{a:Math.PI/2,cool:0,stamina:100}))
+ await key.down('KeyA')
+ await key.press('KeyJ')
+ assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)<-.99),'Simultaneous A and J must swing left')
+ await key.up('KeyA')
+ for(let i=0;i<6;i++)await advance(120)
+ await mouse.click(960,360)
+ assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)>.75),'Explicit mouse aim must swing right')
+ for(let i=0;i<6;i++)await advance(120)
 }
 
 async function flash(page,phone){

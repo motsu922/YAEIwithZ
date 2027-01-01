@@ -120,6 +120,33 @@ async function test(page){
  await send('end',9)
  assert.equal(await page.evaluate(()=>live.p.flashbang),0,'Fresh release deploys flashbang')
  await check(0,false,'No stale input')
+ // Move and press in one animation frame. A nearer walker on the right
+ // must not pull an axe away from the intended left-hand target.
+ await page.evaluate(()=>{
+  live.enemies.length=0
+  Object.assign(live.p,{weapon:'axe',gun:false,x:0,z:4.9,a:Math.PI/2,cool:0,swing:0,stamina:100,inv:90})
+  window.pair=[live.spawn('walker',-2,4.9),live.spawn('walker',1.1,4.9)]
+  pair.forEach(e=>e.stun=8)
+ })
+ await advance(3)
+ await send('start',10,stick)
+ await send('move',10,left)
+ await send('start',11,'attack')
+ assert.deepEqual(await page.evaluate(()=>[Math.sign(live.p.a),...pair.map(e=>e.hp<e.max)]),[-1,true,false])
+ await advance()
+ await page.screenshot({path:require('node:path').join(__dirname,(wk?'phone':'desk')+'-axe-left.jpg')})
+ await send('end',11)
+ await advance(6)
+ const attack=await page.locator('[data-act=attack]').boundingBox()
+ const edge=[attack.x-4,attack.y+attack.height/2]
+ await send('start',12,edge)
+ assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)<-.99),'A thumb at the attack rim keeps facing left')
+ await send('end',12)
+ await send('end',10)
+ await advance(6)
+ await send('start',13,[300,370])
+ assert(await page.evaluate(()=>live.p.swing>0&&Math.sin(live.p.a)>.5),'Direct field tap can deliberately turn right')
+ await send('end',13)
 }
 
 async function main(){

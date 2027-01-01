@@ -15,6 +15,40 @@ function field(weapon='pistol',obstacles=[]){
  }
  return {g,p:g.p,place,events}
 }
+test('axe stays forward with a closer threat behind, with the same arc for the hit and effect',()=>{
+ for(const a of [-Math.PI/2,0,Math.PI/2,Math.PI,Math.PI*.75]){
+  const {g,p,place,events}=field('axe')
+  p.a=a
+  const at=(offset,d)=>place(d*Math.sin(a+offset),d*Math.cos(a+offset))
+  const behind=at(Math.PI,1),side=at(Math.PI/2,1.2),left=at(-1,2),right=at(1,2)
+  g.action('attack')
+  assert.equal(p.a,a)
+  assert.equal(events.find(e=>e.type==='swing').a,a)
+  for(const target of [behind,side])assert.equal(target.hp,target.max)
+  for(const target of [left,right])assert.ok(target.hp<target.max)
+ }
+})
+test('first and repeated axe swings use the current stick, explicit aim wins, dead zone preserves facing',()=>{
+ const {g,p,events}=field('axe')
+ p.a=Math.PI/2
+ run(g,1,{x:-1,z:0,attack:true})
+ assert.equal(p.a,-Math.PI/2)
+ run(g,31,{x:1,z:0,attack:true})
+ assert.equal(p.a,Math.PI/2)
+ run(g,30,{x:1,z:0,attack:true,aim:0})
+ assert.equal(p.a,0)
+ run(g,30,{x:-.04,z:0,attack:true})
+ assert.equal(p.a,0)
+ assert.deepEqual(events.filter(e=>e.type==='swing').map(e=>e.a),[-Math.PI/2,Math.PI/2,0,0])
+})
+test('a direct axe tap cannot be rotated by a target inside the swing',()=>{
+ const {g,p,place,events}=field('axe')
+ const e=place(1,1)
+ g.action('attack',0)
+ assert.equal(p.a,0)
+ assert.equal(events.find(e=>e.type==='swing').a,0)
+ assert.ok(e.hp<e.max)
+})
 for(const weapon of Object.keys(guns)){
  test(weapon+' eases onto a visible target, waits for fire input and stops after a kill',()=>{
   const {g,p,place,events}=field(weapon)

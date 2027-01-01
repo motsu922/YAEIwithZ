@@ -1,6 +1,6 @@
 # YAEIwithZ 招待時の中継用 Worker
 
-初期設定では中継は無効です。Worker は Web ゲームとは別にデプロイします。直接接続できる組には影響しません。
+公開版は直接接続が失敗したときだけ中継を使います。新規デプロイ用の設定例では中継を無効にしています。Worker は Web ゲームとは別にデプロイします。直接接続できる組には影響しません。
 
 ## ローカル検証
 
@@ -25,7 +25,7 @@ node local-smoke.cjs
 3. Worker は送信元の IP ごとにリクエスト数を制限します。本人のトークンで [Firestore の batchGet](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/batchGet) を実行し、`zRooms/{room}/status/relay{slot}` を読み取れるか確認します。ルール上、該当する接続の手続き中のホストと参加者だけが読める仮想パスです。指定パスと完全に一致する `missing` が 1 件だけ返ったときに発行を許可します。管理者権限は使いません。
 4. 部屋と席の組み合わせごとにも発行数を制限します。[Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/) の短期認証情報をその都度発行し、10分間有効な `iceServers` だけを返します。長期鍵は Worker の Secrets に置きます。
 
-Worker は認証情報、招待コード、IP をログに出力しません。リクエストとレスポンスの本文は保存せず、回数制限のキーにはハッシュ値を使います。許可するブラウザの配信元は YAEI の Hosting 2 ドメインと `https://motsu922.github.io` です。利用先は `turn.cloudflare.com` の指定ポートに限定します。
+Worker の障害時は、運用者がライブログで `relay-guard` と固定のエラー分類や HTTP ステータスを確認できます。認証情報、招待コード、IP、通信量はログに出力しません。リクエストとレスポンスの本文は保存せず、回数制限のキーにはハッシュ値を使います。許可するブラウザの配信元は YAEI の Hosting 2 ドメインと `https://motsu922.github.io` です。利用先は `turn.cloudflare.com` の指定ポートに限定します。
 
 ## 通信量による自動停止
 

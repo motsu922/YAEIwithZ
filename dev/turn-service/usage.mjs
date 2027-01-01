@@ -4,8 +4,13 @@ const endpoint='https://api.cloudflare.com/client/v4/graphql'
 const dayMs=86400000
 const datasets={turn:'callsTurnUsageAdaptiveGroups',sfu:'callsUsageAdaptiveGroups'}
 
-function requireValue(condition){
- if(!condition)throw Error('Invalid usage report')
+// Only fixed failure categories reach the operator's live log. Never log
+// the response, request, identifiers, credentials, or any usage amount.
+function requireValue(condition,category='invalid-report'){
+ if(!condition){
+  console.warn('relay-guard '+category)
+  throw Error('Invalid usage report')
+ }
 }
 
 function date(ms){
@@ -44,13 +49,19 @@ export async function hasMoQ(env){
   method:'GET',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(4000),
   headers:{Authorization:'Bearer '+token}
  })
- requireValue(response.status===200&&!response.redirected)
+ requireValue(response.status===200&&!response.redirected,'moq-http-'+response.status)
  const body=await response.json()
- requireValue(body?.success===true&&!body.error)
- requireValue(body.errors==null||(Array.isArray(body.errors)&&!body.errors.length))
- const {count,total}=body.result_info??{}
- requireValue(Array.isArray(body.result)&&count===body.result.length)
- requireValue(Number.isSafeInteger(total)&&total>=count)
+ requireValue(body?.success===true&&!body.error,'moq-response')
+ requireValue(body.errors==null||(Array.isArray(body.errors)&&!body.errors.length),'moq-errors')
+ const {count,total,cursor,cursors}=body.result_info??{}
+ requireValue(Array.isArray(body.result),'moq-list')
+ requireValue(count===body.result.length,'moq-count')
+ // This is the unfiltered first page. On an empty account the live
+ // API returns [] and count=0 but can omit the optional total.
+ if(count>0)return true
+ requireValue(!cursor&&!cursors?.after&&!cursors?.before&&!body.result_info.has_more,'moq-cursor')
+ if(total==null||total==='0')return false
+ requireValue(Number.isSafeInteger(total)&&total>=0,'moq-total')
  return total>0
 }
 
@@ -68,22 +79,22 @@ export async function readUsage(env,nowMs=Date.now()){
    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
    body:JSON.stringify({query,variables:{accountTag}})
   })
-  requireValue(response.status===200&&!response.redirected)
+  requireValue(response.status===200&&!response.redirected,'analytics-http-'+response.status)
   const result=await response.json()
-  requireValue(!result.error&&result.success!==false)
-  requireValue(result.errors==null||(Array.isArray(result.errors)&&!result.errors.length))
+  requireValue(!result.error&&result.success!==false,'analytics-response')
+  requireValue(result.errors==null||(Array.isArray(result.errors)&&!result.errors.length),'analytics-query')
   const accounts=result.data?.viewer?.accounts
-  requireValue(Array.isArray(accounts)&&accounts.length===1)
+  requireValue(Array.isArray(accounts)&&accounts.length===1,'analytics-account')
   const [account]=accounts
   let total=0
   for(const {alias} of fields){
    // Only an explicitly returned empty array means no usage for that
    // service and date range. A missing field or null sum is never zero.
    const rows=account[alias]
-   requireValue(Array.isArray(rows)&&rows.length<=1)
+   requireValue(Array.isArray(rows)&&rows.length<=1,'analytics-rows')
    if(!rows.length)continue
    const bytes=rows[0]?.sum?.egressBytes
-   requireValue(Number.isSafeInteger(bytes)&&bytes>=0)
+   requireValue(Number.isSafeInteger(bytes)&&bytes>=0,'analytics-units')
    total+=bytes
    requireValue(Number.isSafeInteger(total))
   }

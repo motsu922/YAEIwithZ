@@ -21,11 +21,18 @@ test('only a complete, authenticated empty relay list establishes absence of MoQ
   return Response.json(answer)
  })
  assert.equal(await hasMoQ(env),false)
+ for(const result_info of [{count:0},{count:0,total:null},{count:0,total:'0'}]){
+  answer={...empty,result_info}
+  assert.equal(await hasMoQ(env),false)
+ }
+ answer={...empty,result:[{uid:'test'}],result_info:{count:1}}
+ assert.equal(await hasMoQ(env),true)
  answer={...empty,result_info:{count:0,total:2}}
  assert.equal(await hasMoQ(env),true)
  for(answer of [null,{...empty,success:false},{...empty,errors:[{}]},{...empty,result:null},
-  {...empty,result_info:null},{...empty,result_info:{count:0}},{...empty,result_info:{count:0,total:-1}},
-  {...empty,result:[{}]},{...empty,result_info:{count:0,total:'0'}}]){
+  {...empty,result_info:null},{...empty,result_info:{total:0}},{...empty,result_info:{count:0,total:-1}},
+  {...empty,result_info:{count:0,cursor:'next'}},{...empty,result_info:{count:0,cursors:{after:'next'}}},
+  {...empty,result_info:{count:0,has_more:true}},{...empty,result:[{}]},{...empty,result_info:{count:0,total:'unknown'}}]){
   await assert.rejects(hasMoQ(env))
  }
 })

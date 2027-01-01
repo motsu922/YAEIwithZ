@@ -111,7 +111,10 @@ export class TurnQuota {
  }
  fetch(request){
   if(request.method!=='POST'||new URL(request.url).pathname!=='/issue')return new Response(null,{status:404})
-  return this.enqueue(()=>this.run(true)).catch(()=>new Response(null,{status:503}))
+  return this.enqueue(()=>this.run(true)).catch(()=>{
+   console.warn('relay-guard coordinator')
+   return new Response(null,{status:503})
+  })
  }
  alarm(){
   return this.enqueue(()=>this.run(false)).then(()=>{})
@@ -163,6 +166,8 @@ export class TurnQuota {
    }
    const usage=bytes.value
    if(moq.value!==false||!Number.isSafeInteger(usage)||usage<0){
+    if(moq.status==='rejected')console.warn('relay-guard moq-unavailable')
+    if(bytes.status==='rejected')console.warn('relay-guard analytics-unavailable')
     state.checked=0
     state.retryAfter=now+interval
     return this.stop(state,now)
@@ -181,7 +186,11 @@ export class TurnQuota {
    await this.persist(state,delay())
    return wantsGrant?new Response(null,{status:429}):undefined
   }
-  const iceServers=await issue(this.env)
+  const iceServers=await issue(this.env).catch(()=>{
+   console.warn('relay-guard issuer-unavailable')
+   return null
+  })
+  if(!iceServers)return new Response(null,{status:503})
   if(!iceServers.length)return new Response(null,{status:502})
   const users=[...new Set(iceServers.map(s=>s.username))]
   if(users.length!==1||users[0].length>1024||state.live.some(e=>e.user===users[0]))return new Response(null,{status:502})
@@ -235,6 +244,7 @@ export default {
    return reply(200,grant.body)
   }catch{
    // Do not echo or log credentials, invite links or upstream errors.
+   console.warn('relay-guard request-unavailable')
    return reply(503)
   }
  }

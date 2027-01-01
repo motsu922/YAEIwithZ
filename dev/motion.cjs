@@ -78,13 +78,14 @@ async function main() {
     const trap=buttons.find(b=>b.action==='trap')
     await page.mouse.move(trap.x,trap.y)
     await page.mouse.down()
-    assert.equal(await page.locator('#craftMenu').isHidden(),true)
+    await page.clock.fastForward(130)
+    assert(await page.evaluate(()=>live.holding?.key==='trap'&&live.crafting?.kind==='stake'))
     await page.mouse.move(trap.x,trap.y-75)
     await page.mouse.up()
-    assert.equal(await page.locator('#craftMenu').isHidden(),true,'Dragging off a tool cancels the press')
+    assert(await page.evaluate(()=>!live.holding&&!live.crafting&&!live.made),'Dragging off a tool cancels the press')
     await page.mouse.click(trap.x,trap.y)
-    assert.equal(await page.locator('#craftMenu').isVisible(),true,'A normal tap activates the tool')
-    await page.evaluate(()=>document.getElementById('closeCraft').click())
+    assert(await page.evaluate(()=>!live.holding&&!live.crafting&&!live.made&&!document.querySelector('#craftMenu')),
+      'A tap must not build or open the old recipe menu')
     const hit = await page.evaluate(()=>{
       const p=live.p
       const target=live.spawn('walker',p.x+1.65,p.z)
@@ -125,6 +126,7 @@ async function main() {
     const marks=await page.evaluate(()=>{
       live.enemies.length=0
       window.hunter=live.spawn('walker',live.p.x-2.65,live.p.z+5.1)
+      hunter.pace*=.35 // Keep scent pursuit outside direct sight during the full dressing.
       return live.trail.length
     })
     await page.clock.runFor(180)
@@ -133,8 +135,14 @@ async function main() {
     assert(await page.locator('[data-act=heal].bleeding').isVisible())
     await shot('scent')
     const hand=buttons.find(b=>b.action==='heal')
-    await page.mouse.click(hand.x,hand.y)
-    await page.clock.runFor(310)
+    await page.mouse.move(hand.x,hand.y)
+    await page.mouse.down()
+    for(let i=0;i<4;i++)await page.clock.fastForward(150)
+    assert(await page.evaluate(()=>live.holding?.key==='heal'&&live.p.bleeding&&live.p.kit===1))
+    await shot('dressing')
+    for(let i=0;i<4;i++)await page.clock.fastForward(160)
+    await page.mouse.up()
+    await page.clock.runFor(260)
     const stopped=await page.evaluate(()=>({bleeding:live.p.bleeding,hp:live.p.hp,kit:live.p.kit,
       tracks:live.trail.length,tracking:hunter.tracking,msg:document.querySelector('#guide').textContent}))
     assert.deepEqual(stopped,{bleeding:false,hp:96,kit:0,tracks:marks,tracking:true,msg:'止血した · HP +46'})

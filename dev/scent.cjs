@@ -55,7 +55,7 @@ test('An infected follows successive marks around an L-shaped turn even after ba
   const bend={x:p.x,z:p.z}
   frames(g,140,{z:1})
   g.action('heal')
-  frames(g,23)
+  frames(g,72)
   assert.ok(!p.bleeding && g.trail.length>=6)
   for(let i=1;i<g.trail.length;i++) {
     assert.ok(g.trail[i].seq>g.trail[i-1].seq)
@@ -101,7 +101,7 @@ test('One bandage seals a partial heal, then a new injury starts a fresh trail',
   const {g,p,events}=fixture({rootAt:x=>x>-12})
   const old=leaveDrop(g)
   g.action('heal')
-  frames(g,40)
+  frames(g,72)
   assert.equal(p.hp,78)
   assert.equal(p.kit,0)
   assert.ok(!p.bleeding)
@@ -121,11 +121,13 @@ test('An empty kit cannot stop bleeding. Full health does not consume a bandage'
   const {g,p}=fixture()
   p.kit=0
   g.action('heal')
+  assert.equal(g.holding,null)
   frames(g,60,{x:1})
   assert.equal(p.hp,32)
   assert.ok(p.bleeding && g.trail.length>1)
   const healthy=fixture({hp:100}).g
   healthy.action('heal')
+  assert.equal(healthy.holding,null)
   frames(healthy,60,{z:1})
   assert.equal(healthy.p.kit,1)
   assert.ok(!healthy.p.bleeding && healthy.trail.length===0)
@@ -147,7 +149,7 @@ test('Bandaging and breaking contact leaves the hunter at the end of the trail',
   const {g,p}=fixture()
   const last=leaveDrop(g)
   g.action('heal')
-  frames(g,40)
+  frames(g,72)
   frames(g,115,{x:1,sprint:true})
   const e=g.spawn('runner',last.x,last.z-2)
   frames(g,12)
@@ -168,6 +170,8 @@ test('An intact barrier stops a scent follower, who must breach it to reach the 
   g.p.hp=30
   const mark=leaveDrop(g)
   g.action('heal')
+  frames(g,72)
+  assert.ok(!g.p.bleeding)
   Object.assign(g.p,{x:12,z:-4})
   const e=g.spawn('brute',0,-1.3)
   frames(g,16)

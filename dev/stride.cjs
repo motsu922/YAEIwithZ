@@ -45,6 +45,7 @@ test('injury trails scale by distance and injury, stop after healing, never drai
  const before=events.filter(e=>e.type==='drip').length
  for(let i=0;i<80;i++)g.tick(dt)
  g.action('heal')
+ for(let i=0;i<72;i++)g.tick(dt)
  assert.equal(p.hp,100)
  walk(g,1)
  assert.equal(events.filter(e=>e.type==='drip').length,before)

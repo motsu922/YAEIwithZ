@@ -33,7 +33,7 @@ async function main(){
   assert.equal(await page.locator('#language').inputValue(),wk?'es':'ja')
   for(const lang of ['en','zh','ko','th','pt','es','ja']){
    await page.selectOption('#language',lang)
-   assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('[data-recipe]').length===3))
+   assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===3&&!document.querySelector('#craftMenu')))
   }
   if(wk)await page.selectOption('#language','es')
   await shot('intro')

@@ -2,7 +2,7 @@
 'use strict'
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { start, DAY, score } = require('../simulation.js')
+const { start, DAY, score, dist } = require('../simulation.js')
 const dt = 1 / 60
 
 // Synthetic YAEI layout. Keep the fire, tent and player away from random drops.
@@ -88,12 +88,19 @@ test('A wall blocks melee, bullets, trap damage and interaction from either side
   assert.ok(g.items.includes(kit))
   p.meal = 1
   g.action('cook')
+  assert.equal(g.holding, null, 'A fire across the wall cannot start cooking')
   assert.equal(g.meals, 0)
-  g.traps.push({kind:'logfall', x:1, z:-.7, hp:1, cd:0, spent:0})
-  const behind = g.spawn('runner',0,.7)
-  const exposed = g.spawn('walker',1,-.7)
+  const stake = {kind:'stake', x:0, z:-.54, hp:3, cd:0}
+  g.traps.push(stake)
+  const behind = g.spawn('runner',0,.53)
+  assert.ok(dist(stake,behind)<1.12)
+  g.tick(dt)
+  assert.equal(behind.hp, behind.max)
+  assert.equal(stake.hp,3,'A blocked target consumes no trap charge')
+  const exposed = g.spawn('walker',.9,-.54)
   g.tick(dt)
   assert.ok(exposed.dead)
+  assert.equal(stake.hp,2)
   assert.equal(behind.hp, behind.max)
   g.t = DAY
   g.tick(dt)
@@ -141,12 +148,16 @@ test('Next day keeps breaches, damaged sections, completed traps, weapons and re
   until(g, () => g.barriers[1].hp < 120)
   assert.equal(g.barriers[1].hp,100)
   Object.assign(p,{x:-10,z:-8})
+  const wood = p.wood
   g.action('trap')
-  frames(g,300)
+  frames(g,192)
   assert.equal(g.traps.length,1)
+  assert.equal(p.wood,wood-1)
   g.action('trap')
   assert.ok(g.crafting)
+  frames(g,60)
   dawn(g)
+  assert.equal(g.holding,null)
   const next = camp({sections, prior:g}).g
   assert.equal(next.day, 2)
   // The walker may have kept attacking the wall while traps were assembled.
@@ -156,8 +167,8 @@ test('Next day keeps breaches, damaged sections, completed traps, weapons and re
   assert.equal(next.traps.length,1)
   assert.notEqual(next.traps[0],g.traps[0])
   assert.equal(next.traps[0].kind,'stake')
-  assert.equal(next.p.wood,p.wood+1,'In-progress trap is refunded')
-  for (const key of ['kit','meal','vine','oil','vaccine','weapon','rounds','ammo','arsenal']) {
+  assert.equal(next.p.wood,wood-1,'Only the completed trap costs timber')
+  for (const key of ['kit','meal','oil','vaccine','weapon','rounds','ammo','arsenal']) {
     assert.deepEqual(next.p[key],p[key],key)
   }
   assert.notEqual(next.p.arsenal, p.arsenal)

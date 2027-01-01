@@ -78,7 +78,7 @@ test('Flash freezes only live targets within 9 m for four seconds with no damage
  assert.equal(targets[0].stun,0)
 })
 
-test('A flash cancels a pending bite and survives shorter hit and net stuns',()=>{
+test('A flash cancels a pending bite and survives shorter axe and stake stuns',()=>{
  const {g,p}=encounter()
  const e=g.spawn('brute',11.3,10)
  frames(g,45)
@@ -87,8 +87,12 @@ test('A flash cancels a pending bite and survives shorter hit and net stuns',()=
  assert.equal(e.windup,0)
  g.action('attack',Math.PI/2)
  assert.ok(e.hp<e.max&&e.stun===4)
- g.traps.push({kind:'net',x:e.x,z:e.z,hp:1,spent:4.7,cd:0})
- frames(g,235)
+ const hp=e.hp
+ g.traps.push({kind:'stake',x:e.x+.65,z:e.z,hp:1,cd:0})
+ frames(g,1)
+ assert.equal(e.hp,hp-70)
+ assert.equal(g.traps.length,0)
+ frames(g,234)
  assert.ok(e.blind>0&&e.stun>0&&!e.windup&&p.hp===100)
  frames(g,8)
  assert.ok(!e.stun&&e.windup>.7&&p.hp===100)

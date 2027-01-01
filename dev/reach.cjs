@@ -12,12 +12,22 @@ const sizes=[
  ['wide',844,390],['landscape',667,375],['compact',568,320],['tablet',768,1024]
 ]
 const tools=['heal','trap','cook']
-const state=page=>page.evaluate(()=>[live.p.kit,live.p.meal,!document.querySelector('#craftMenu').hidden])
+const keys={heal:'KeyQ',cook:'KeyF',trap:'KeyB'},duration={heal:1200,cook:2000,trap:3200}
+const state=page=>page.evaluate(()=>[live.p.kit,live.p.meal,live.p.wood,live.meals,live.made,live.traps.length])
+const initial=[2,2,3,0,0,0]
+// Stay under the game's 200 ms frame cap. Holds advance on simulation ticks.
+async function advance(page,ms){
+ const steps=Math.ceil(ms/165)
+ for(let n=1;n<=steps;n++)
+  await page.clock.fastForward(Math.round(ms*n/steps)-Math.round(ms*(n-1)/steps))
+}
 const setup=async page=>{
  await page.evaluate(()=>{
   // At the fire, hurt and carrying supplies, so all three actions can succeed.
-  Object.assign(live.p,{x:0,z:3.1,flashbang:1,vaccine:1,hp:35,kit:2,meal:2,bandaged:false})
-  live.enemies.length=0
+  Object.assign(live.p,{x:0,z:3.1,a:1.4,inv:90,flashbang:1,vaccine:1,hp:35,
+   kit:2,meal:2,wood:3,bandaged:false,work:0})
+  live.enemies.length=live.traps.length=live.meals=live.made=0
+  live.fire=60
  })
  await page.clock.fastForward(120)
 }
@@ -43,6 +53,10 @@ async function layout(page,touch){
    for(const action of actions){
     const el=find('#tools [data-act='+action+']')
     const {left,top,width,height,right,bottom}=el.getBoundingClientRect()
+    const label=el.querySelector('.holdLabel')
+    if(!label?.innerText.includes('長押し')||!label.getClientRects().length||
+       getComputedStyle(label).visibility==='hidden'||Number(getComputedStyle(label).opacity)===0)
+     problems.push(action+' missing visible hold instructions')
     if(width<=0||height<=0||left<0||top<0||bottom>innerHeight||right>innerWidth||
      !el.contains(document.elementFromPoint(left+width/2,top+height/2)))problems.push(action+' inaccessible')
     for(const other of document.querySelectorAll('#hud button,#system button,#status,#objective,#stick,#radar,#fuel,#vaccine,#motion')){
@@ -69,62 +83,94 @@ async function interactions(page,touch){
   const {x,y,width,height}=await page.locator('#tools [data-act='+action+']').boundingBox()
   return {x:Math.round(x+width/2),y:Math.round(y+height/2)}
  }
- let press
+ assert.equal(await page.locator('#craftMenu,[data-recipe]').count(),0)
  if(touch){
   for(const action of tools){
    const {x,y}=await center(action)
    await page.touchscreen.tap(x,y)
-   assert.deepEqual(await state(page),[2,2,false],'Quick tap triggered '+action)
-  }
-  // Playwright WebKit exposes taps only. Use native Chromium touch sequences
-  // for the hold, out-and-back drag and release tests.
-  if(wk)return
-  const cdp=await page.context().newCDPSession(page)
-  const send=(type,...touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints})
-  const holding=async yes=>{
-   await page.locator('#tools .holding').waitFor({state:yes?'attached':'detached',timeout:2500})
-  }
-  const start=await center('trap')
-  await send('touchStart',start)
-  await holding(true)
-  await page.clock.fastForward(80)
-  await send('touchMove',{...start,x:start.x+20})
-  await page.clock.fastForward(90)
-  await holding(false)
-  await send('touchMove',start)
-  await page.clock.fastForward(120)
-  await send('touchEnd')
-  assert.deepEqual(await state(page),[2,2,false],'Sliding out and back must cancel')
-  press=async action=>{
-   const before=await state(page)
-   await send('touchStart',await center(action))
-   await holding(true)
-   await page.clock.fastForward(260)
-   assert.deepEqual(await state(page),before,'Activated before release: '+action)
-   await send('touchEnd')
-   await holding(false)
-  }
- }else{
-  press=async action=>{
-   const {x,y}=await center(action)
-   await page.mouse.click(x,y)
+   assert.deepEqual(await state(page),initial,'Quick tap triggered '+action)
+   assert(await page.evaluate(()=>!live.holding&&!live.crafting))
   }
  }
- async function exercise(activate){
-  await activate('trap')
-  assert.deepEqual(await state(page),[2,2,true])
-  await page.evaluate(()=>document.querySelector('#closeCraft').click())
-  await activate('heal')
-  assert.deepEqual(await state(page),[1,2,false])
-  for(let i=0;i<5;i++)await page.clock.fastForward(145)
-  await activate('cook')
-  assert.deepEqual(await state(page),[1,1,false])
+ // Native touch down/move/up in Chromium. WebKit offers only touch taps,
+ // so use its pointer path for timed holds in the mobile layout.
+ const cdp=touch&&!wk?await page.context().newCDPSession(page):null
+ const send=(type,...touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints})
+ const pointer={
+  down:async action=>{
+   const point=await center(action)
+   if(cdp)await send('touchStart',point)
+   else{await page.mouse.move(point.x,point.y);await page.mouse.down()}
+  },
+  move:point=>cdp?send('touchMove',point):page.mouse.move(point.x,point.y),
+  up:()=>cdp?send('touchEnd'):page.mouse.up()
  }
- await exercise(press)
- if(!touch){
-  for(let i=0;i<10;i++)await page.clock.fastForward(145)
+ const keyboard={down:action=>page.keyboard.down(keys[action]),up:action=>page.keyboard.up(keys[action])}
+ const idle=async()=>{
+  assert(await page.evaluate(()=>!live.holding&&!live.crafting),'Action still pending')
+  assert(await page.locator('#building').isHidden())
+ }
+ await pointer.down('trap')
+ await advance(page,200)
+ assert(await page.evaluate(()=>live.holding?.key==='trap'&&live.crafting?.kind==='stake'))
+ const from=await center('trap')
+ await pointer.move({...from,x:from.x+18})
+ await advance(page,100)
+ await idle()
+ await pointer.move(from)
+ await pointer.up()
+ assert.deepEqual(await state(page),initial,'Sliding out and back must cancel without loss')
+ for(const input of touch?[pointer]:[pointer,keyboard]){
   await setup(page)
-  await exercise(action=>page.keyboard.press({trap:'KeyB',heal:'KeyQ',cook:'KeyF'}[action]))
+  for(const action of tools){
+   await input.down(action)
+   await advance(page,300)
+   assert(await page.evaluate(key=>live.holding?.key===key,action))
+   await input.up(action)
+   await advance(page,100)
+   await idle()
+   assert.deepEqual(await state(page),initial,'Released early: '+action)
+  }
+  const expected={heal:[1,2,3,0,0,0],cook:[1,1,3,1,0,0],trap:[1,1,2,1,1,1]}
+  for(const action of ['heal','cook','trap']){
+   await page.evaluate(()=>{live.enemies.length=0})
+   const before=await state(page)
+   await input.down(action)
+   await advance(page,duration[action]-130)
+   assert.deepEqual(await state(page),before,'Charged before completion: '+action)
+   const pending=await page.evaluate(()=>live.holding)
+   assert.equal(pending?.key,action,'Must still be holding '+action)
+   assert.equal(pending.duration,duration[action]/1000)
+   assert(pending.progress>.8&&pending.progress<1)
+   assert(await page.locator('#building').isVisible())
+   assert.equal(await page.locator('#building div').getAttribute('aria-valuenow'),String(Math.floor(pending.progress*100)))
+   assert.equal(await page.locator('#tools .holdLabel:visible').count(),3)
+   assert.equal(await page.evaluate(()=>!!live.crafting),action==='trap')
+   if(action==='trap'&&input===pointer)await page.screenshot({
+    path:path.join(__dirname,(touch?'phone':'desk')+'-reach-hold.jpg'),quality:90
+   })
+   await advance(page,225)
+   await idle()
+   assert.deepEqual(await state(page),expected[action],'Must complete before release: '+action)
+   if(input===keyboard)await input.down(action) // auto-repeat
+   await advance(page,250)
+   await idle()
+   await input.up(action)
+   await advance(page,100)
+   await idle()
+   assert.deepEqual(await state(page),expected[action],'Duplicate activation: '+action)
+  }
+  assert.equal(await page.evaluate(()=>live.traps[0].kind),'stake')
+ }
+ await setup(page)
+ await page.evaluate(()=>{live.p.kit=live.p.meal=live.p.wood=0})
+ await advance(page,130)
+ for(const action of tools){
+  await pointer.down(action)
+  await advance(page,250)
+  await idle()
+  await pointer.up(action)
+  assert.deepEqual(await state(page),[0,0,0,0,0,0],'No supplies: '+action)
  }
 }
 
@@ -152,7 +198,7 @@ async function main(){
    await interactions(page,touch)
    assert.deepEqual(errors,[])
    await page.close()
-   console.log(wk?'WebKit layouts and taps OK':touch?'Edge touch layouts, holds, taps and drag OK':'Edge mouse and keys OK')
+   console.log(wk?'WebKit layouts, taps and pointer holds OK':touch?'Edge touch holds OK':'Edge mouse and keyboard holds OK')
   }
  }finally{await browser.close()}
 }

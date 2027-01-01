@@ -94,16 +94,20 @@ test('walking over either variant is safe, sprinting across it causes one injury
  }
 })
 
-test('repeated day and run syncs reuse both Three.js instance buffers and remove old draws',()=>{
+test('wood and red outlines stay paired and reuse instance buffers for every run',()=>{
  const t=terrain.make(),scene=new THREE.Scene()
  const view=terrain.draw(scene,t,()=>new THREE.Texture())
  const meshes=scene.children.filter(o=>o.isInstancedMesh)
- assert.equal(meshes.length,2)
+ assert.equal(meshes.length,3)
+ assert.equal(view.rim.material.depthTest,true)
+ assert.equal(view.rim.material.depthWrite,false)
+ assert.equal(view.rim.material.uniforms,view.lights)
  const initial=meshes.map(m=>m.count),buffers=meshes.map(m=>m.instanceMatrix)
  const ids=scene.children.map(o=>o.id)
  for(const day of [50,1,20,50,1]){
   t.populate(day,1300+day)
   view.sync()
+  assert.equal(view.rim.count,meshes[0].count+meshes[1].count)
   assert.deepEqual(scene.children.map(o=>o.id),ids)
   meshes.forEach((m,i)=>{
    assert.equal(m.instanceMatrix,buffers[i])

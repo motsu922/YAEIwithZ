@@ -20,21 +20,24 @@ const {chromium,webkit}=require('playwright'),path=require('node:path'),assert=r
   await touch('#start')
   await p.evaluate(()=>{
    const g=window.testSession
-   Object.assign(g.p,{wood:3,vine:3,a:1.4})
+   Object.assign(g.p,{wood:3,vine:3,a:1.4,inv:60})
    g.spawn('walker',1.5,14.2)
   })
-  await p.click('[data-act=trap]',{delay:260})
-  await p.waitForSelector('#craftMenu')
-  await shot('recipes')
-  await touch('[data-recipe=logfall]')
+  await touch('[data-act=trap]')
+  assert(await p.evaluate(()=>!testSession.holding&&!testSession.crafting&&!testSession.made&&!document.querySelector('#craftMenu')))
+  const button=await p.locator('[data-act=trap]').boundingBox()
+  await p.mouse.move(button.x+button.width/2,button.y+button.height/2)
+  await p.mouse.down()
   await p.waitForSelector('#building')
   await p.waitForFunction(()=>window.testSession.crafting?.progress>.28)
   await shot('building')
   assert.notEqual(await p.locator('#radar').evaluate(e=>e.style.boxShadow),'none')
+  await p.waitForFunction(()=>window.testSession.made===1)
+  await p.mouse.up()
   await p.waitForSelector('#building',{state:'hidden'})
   await shot('completed')
-  const state=await p.evaluate(()=>[window.testSession.made,window.testSession.p.wood,window.testSession.p.hp])
-  console.log('Construction',state);assert(state[0]===1||state[2]<100&&state[1]===3)
+  const state=await p.evaluate(()=>[testSession.made,testSession.p.wood,testSession.traps[0]?.kind])
+  console.log('Construction',state);assert.deepEqual(state,[1,2,'stake'])
   assert.deepEqual(err,[]);return
  }
  if(process.argv.includes('--scenarios')){

@@ -43,7 +43,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
  Object.assign(g.p,{x:c.x,z:c.z+1,y:c.h})
  frames(g,70,{z:1})
  assert.equal(g.p.hp,100-Math.round(c.h*10));assert.equal(g.p.y,0)
- frames(g,45);g.action('heal');assert.equal(g.p.hp,100)
+ frames(g,45);g.action('heal');frames(g,72);assert.equal(g.p.hp,100)
  assert(speedFactor({hp:5,stamina:10})<speedFactor({hp:5,stamina:100}))
  assert(speedFactor({hp:5,stamina:100})<speedFactor({hp:100,stamina:100}))
 }
@@ -149,11 +149,13 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   assert.equal(g.crafting.kind,'stake')
   const {x,z,a}=p
   g.action('swap');g.action('dodge');g.action('heal')
-  frames(g,g.crafting.duration*60-1,{x:1,z:1,sprint:true,attack:true})
+  frames(g,191,{x:1,z:1,sprint:true,attack:true})
   assert.deepEqual([p.x,p.z,p.a,p.gun,p.roll,p.swing],[x,z,a,false,0,0])
   assert.equal(g.traps.length,0)
+  assert.equal(p.wood,1)
   g.tick(dt)
   assert.equal(g.traps.length, 1)
+  assert.equal(p.wood,0)
   const stake=g.traps[0]
   for (let i = 1; i <= 3; i++) {
     g.spawn('walker', stake.x, stake.z+.12)
@@ -168,7 +170,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   p.vaccine=1
   g.action('trap')
   frames(g,50)
-  assert(p.hp<100 && !g.crafting && !g.traps.length && p.wood===1,'Hit cancels the job and returns materials')
+  assert(p.hp<100 && !g.holding && !g.traps.length && p.wood===1,'Hit cancels the job before spending timber')
   const close=g.bpm
   e.z=p.z+11;frames(g,1)
   assert(g.bpm<close&&g.bpm>0&&g.pulse>0)
@@ -177,26 +179,27 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
 }
 {
   const g=start(),p=g.p
-  for(const vine of g.items.filter(i=>i.kind==='vine').slice(0,2)){
-   p.x=vine.x;p.z=vine.z;g.action('use');frames(g,16)
-  }
-  assert.equal(p.vine,2)
-  g.action('trap',null,'net')
-  assert.equal(p.vine,0)
-  frames(g,g.crafting.duration*60)
-  const t=g.traps[0]
-  const e=g.spawn('runner',t.x,t.z)
-  frames(g,240);assert.equal(e.speed,0);assert.equal(p.hp,100)
-  frames(g,65);assert(!g.traps.length)
-}
-{
-  const g=start(),p=g.p
-  Object.assign(p,{wood:2,vine:1})
-  g.action('trap',null,'logfall')
-  frames(g,g.crafting.duration*60)
-  const t=g.traps[0]
-  g.spawn('brute',t.x,t.z);g.spawn('runner',t.x+2,t.z)
-  frames(g,2);assert.equal(g.kills,2)
+  assert(!g.items.some(i=>i.kind==='vine'))
+  p.wood=0
+  g.action('trap')
+  assert.equal(g.holding,null)
+  const log=g.items.find(i=>i.kind==='log')
+  Object.assign(p,{x:log.x,z:log.z})
+  g.action('use');frames(g,16)
+  assert.equal(p.wood,1)
+  g.action('trap');frames(g,60)
+  assert.equal(g.holding.kind,'stake')
+  g.cancelHold()
+  assert.equal(g.holding,null)
+  assert.equal(p.wood,1)
+  g.action('trap');frames(g,192)
+  assert.equal(p.wood,0)
+  const stake=g.traps[0]
+  const brute=g.spawn('brute',stake.x,stake.z),runner=g.spawn('runner',stake.x+2,stake.z)
+  frames(g,1)
+  assert.equal(brute.hp,brute.max-70)
+  assert.equal(runner.hp,runner.max,'The stake only strikes one nearby target')
+  assert.equal(stake.hp,2)
 }
 {
   const notes = [], g = start([], 502, e => { if (e.type === 'note') notes.push(e.text) })
@@ -209,17 +212,21 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   Object.assign(p, {hp: 28, food: 10, meal: 1})
   g.fire = 0
   g.action('cook')
+  assert.equal(g.holding,null)
   assert.equal(p.meal, 1, 'Cold fire must preserve ingredients')
   p.wood = 2
   g.action('use')
   assert(g.fire > 0)
   frames(g, 60)
   g.action('cook')
+  frames(g,120)
   assert.equal(g.meals, 1)
+  assert.equal(p.meal,0)
   assert(p.food > 60 && p.hp > 28)
   const hp = p.hp
   frames(g, 90)
   g.action('heal')
+  frames(g,72)
   assert(p.hp > hp && !p.kit)
 }
 {
@@ -293,9 +300,13 @@ function run(strategy, seed) {
       } else {
         x = -1.9 - p.x
         z = 3.55 - p.z
+        // Only commit to a hold with room to work. Release early if a
+        // runner closes in so the player can swing the axe in time.
+        if (g.holding && g.nearest < 2.65) g.cancelHold()
+        const safeToWork = strategy === 'cook' && !g.holding && g.nearest > 6
         if (dist(p, fire) < 2.9 && p.wood && g.fire < 5) g.action('use')
-        else if (strategy === 'cook' && dist(p, fire) < 2.9 && p.food < 20 && p.meal) g.action('cook')
-        else if (strategy === 'cook' && p.hp < 54 && p.kit) g.action('heal')
+        else if (safeToWork && dist(p, fire) < 2.9 && p.food < 20 && p.meal) g.action('cook')
+        else if (safeToWork && p.hp < 54 && p.kit) g.action('heal')
         attack = (strategy === 'hold' && Math.hypot(x,z) < .5) || g.nearest < 2.295
       }
     }

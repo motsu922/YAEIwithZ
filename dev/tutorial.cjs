@@ -38,6 +38,25 @@ async function main(){
   const shot=id=>page.screenshot({path:path.join(__dirname,(phone?'phone':'desk')+'-tutorial-'+id+'.jpg'),quality:92})
   const saved=()=>page.evaluate(()=>localStorage.getItem('yaeiwithz.v1.tutorial'))
   const step=()=>page.clock.fastForward(120)
+  async function rotate(size){
+   await page.setViewportSize(size)
+   // WebKit can deliver the native resize after the simulated clock advances.
+   const drawn=()=>page.evaluate(()=>Math.abs(fieldAspect-innerWidth/innerHeight)<.01)
+   for(let i=0;i<12&&!await drawn();i++){
+    await step()
+    await page.waitForTimeout(35)
+   }
+   assert(await drawn(),'Redraw after viewport resize to '+size.width)
+  }
+  async function energyVisible(){
+   assert(await page.evaluate(()=>{
+    const r=document.querySelector('#tutorial').getBoundingClientRect()
+    return Array.from(document.querySelectorAll('.teaching')).every(el=>{
+     const b=el.getBoundingClientRect()
+     return r.bottom<=b.top||r.top>=b.bottom||r.left>=b.right||r.right<=b.left
+    })
+   }),'Highlighted controls should remain visible at '+page.viewportSize().width)
+  }
   const dialog=page.locator('body[data-mode=tutorial] dialog#tutorial[open]')
   await page.clock.install()
   async function start(reload=false){
@@ -76,7 +95,7 @@ async function main(){
   assert.doesNotMatch(await page.locator('#manual').textContent(),/50\s*日/)
   assert.doesNotMatch(await page.locator('#run').textContent(),/\/\s*50/)
   await checkFrozen(initial)
-  const steps=7,titles=new Set()
+  const steps=8,titles=new Set()
   for(let n=1;n<=steps;n++){
    assert(await dialog.isVisible(),'Missing page '+n)
    const title=await page.locator('#tutorialTitle').innerText()
@@ -84,6 +103,19 @@ async function main(){
    assert(title.trim()&&text.trim())
    assert.doesNotMatch(title+text,/50\s*日|tutorial[A-Z]/)
    if(n===1)assert.match(title+text,/一晩/)
+   assert.equal(await page.locator('#tutorialEnergy').isVisible(),n===4)
+   if(n===4){
+    assert.match(text,/空腹.*スタミナ.*回復/)
+    assert.match(text,phone?/調理.*長押し/:/F .*長押し/)
+    assert(await page.locator('#status.teaching').isVisible())
+    assert(await page.locator('[data-act=cook].teaching').isVisible())
+    const [food,efficiency]=await page.evaluate(()=>Array.from(document.querySelector('#tutorialEnergy').rows,
+     r=>Array.from(r.cells).slice(1).map(c=>Number(c.textContent.replace('×','')))))
+    assert.deepEqual(food,[0,50,100])
+    assert.deepEqual(efficiency,await page.evaluate(levels=>levels.map(food=>
+     ZGame.staminaCost({food:50},'dodge')/ZGame.staminaCost({food},'dodge')),food))
+    await energyVisible()
+   }
    titles.add(title)
    if(n===2){
     await press('#tutorialPrev')
@@ -91,13 +123,19 @@ async function main(){
     await press('#tutorialNext')
     assert.equal(await page.locator('#tutorialTitle').innerText(),title)
    }
-  if(phone&&(n===3||n===5)){
-   await page.setViewportSize(n===3?{width:844,height:390}:viewport)
+   if(phone&&n===3)await rotate({width:844,height:390})
    await step()
-   assert(await page.evaluate(()=>Math.abs(fieldAspect-innerWidth/innerHeight)<.01),'Redraw after viewport resize')
-  }
-   await step()
-  await shot(n)
+   await shot(n)
+   if(phone&&n===4){
+    for(const [width,height] of [[568,320],[320,568],[375,667],[667,375]]){
+     await rotate({width,height})
+     await shot('food-'+width)
+     await energyVisible()
+    }
+    await rotate(viewport)
+    await shot('food')
+    await energyVisible()
+   }
    assert.deepEqual(await page.evaluate(state),initial,'Step '+n+' changed the run')
    await press('#tutorialNext')
   }

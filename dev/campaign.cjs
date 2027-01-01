@@ -73,13 +73,35 @@ async function main(){
    const dest=new URL(r.url())
    return dest.hostname===firestore&&dest.pathname===base+':commit'&&r.request().method()==='POST'&&r.ok()
   },{timeout:12000})
-  async function finishStamp(points){
+  async function finishStamp(points,tip,value){
    await page.waitForSelector('#lastPlace[data-state=rank]',{timeout:6000})
    assert.equal((await page.locator('#lastPoints').textContent()).replace(/\D/g,''),String(points))
    const text=await page.locator('#lastPlace').innerText()
    assert.equal(text,wk?'2.º de 2':'2人中 2位')
    await page.waitForTimeout(870)
+   const advice=page.locator('#report #lossTip')
+   assert.equal(await advice.count(),1)
+   assert.equal(await advice.textContent(),await page.evaluate(([key,n])=>ZLang.t(key,n),[tip,value]))
+   assert.equal(await advice.locator('svg path').count(),1)
+   assert.doesNotMatch(await advice.textContent(),/tip[A-Z]|\{\d+\}/)
    await shot('failed-rank')
+   if(wk){
+    const initial=page.viewportSize()
+    for(const [width,height] of [[320,568],[568,320],[667,320],[844,390]]){
+     await page.setViewportSize({width,height})
+     const problems=await page.evaluate(()=>{
+      const checks=['.failedMark','#panelTitle','#lossTip','#panel .shareX','#go','#back','#panel .openRanks','#panel .toYaei']
+      return checks.filter(selector=>{
+       const el=document.querySelector(selector),r=el.getBoundingClientRect()
+       return r.x<0||r.right>innerWidth+1||r.y<0||r.bottom>innerHeight+1||
+        !el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+      })
+     })
+     if(problems.length||width===568)await shot('advice-'+width)
+     assert.deepEqual(problems,[],'Result layout at '+width+'x'+height)
+    }
+    await page.setViewportSize(initial)
+   }
   }
   const current=()=>page.evaluate(()=>ZGame.score(live).score)
   const best=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('yaeiwithz.v2.best')).score)
@@ -169,7 +191,7 @@ async function main(){
   assert.equal(later.length,9)
   assert.deepEqual(later.slice(0,8),roots)
   const second=commit()
-  await page.evaluate(()=>{live.t=3;live.spawn('runner',live.p.x+1,live.p.z)})
+  await page.evaluate(()=>{live.t=3;live.p.food=12;live.spawn('runner',live.p.x+1,live.p.z)})
   await Promise.all([second,page.waitForSelector('body[data-mode=lose]')])
   const high=await current()
   assert(high>4300)
@@ -177,7 +199,7 @@ async function main(){
   assert.equal(await best(),high)
   await shareLink(page,'#panel',2,high)
   await checkHome('#panel')
-  await finishStamp(high)
+  await finishStamp(high,'tipMeal',12)
   await verifyRow('#panel',high)
   await shot('ranking-day2')
   await page.click('#ranking header button')
@@ -186,12 +208,17 @@ async function main(){
   const fresh=await page.evaluate(()=>terrain.roots)
   assert.equal(fresh.length,8)
   assert.notDeepEqual(fresh,roots)
-  await page.evaluate(()=>{live.t=2;live.spawn('runner',live.p.x+1,live.p.z)})
+  await page.evaluate(()=>{
+   live.t=2
+   live.spawn('runner',live.p.x+1,live.p.z)
+   live.spawn('walker',live.p.x-1,live.p.z+2)
+   live.spawn('walker',live.p.x+1,live.p.z+2)
+  })
   await page.waitForSelector('body[data-mode=lose]')
   const lower=await current()
   assert(lower>0&&lower<high)
   await shareLink(page,'#panel',1,lower)
-  await finishStamp(lower)
+  await finishStamp(lower,'tipGrenade',3)
   await verifyRow('#panel',high)
   assert.equal(await best(),high)
   assert.equal(signups,1)

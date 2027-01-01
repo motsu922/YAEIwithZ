@@ -1,4 +1,4 @@
-// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--webkit]
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--switch] [--webkit]
 // Default transport is BroadcastChannel. --rtc uses real data channels,
 // anonymous emulator identities and local Firestore rules on port 18533.
 // --relay requires TURN from the first offer and uses a loopback TURN server.
@@ -194,7 +194,7 @@ async function main(){
   const context=await createContext()
   async function open(slot,href=url.href){
    // Opt-in preferences and previous solo runs must never leak between devices.
-   const ctx=(dropin||background)&&slot?await createContext():context
+   const ctx=(dropin||background||process.argv.includes('--switch'))&&slot?await createContext():context
    const page=await ctx.newPage()
    if(rtc)traffic.push(await setupRTC(page,relay))
    pages.push(page)
@@ -462,6 +462,38 @@ async function main(){
   await shot(host,'invite')
   stage='private game'
   await start(host,2)
+  if(process.argv.includes('--switch')){
+   await guest.waitForFunction(()=>live.t>.4)
+   for(const page of [guest,host]){
+    stage=page===guest?'guest suspended for 16 seconds':'host suspended for 16 seconds'
+    const other=page===host?guest:host
+    // Desktop Chromium exempts active WebRTC pages from lifecycle freezing.
+    // Simulate the phone visibility transition, then actually suspend the
+    // JavaScript thread while the other player keeps running.
+    const session=await page.context().newCDPSession(page)
+    const hide=hidden=>page.evaluate(hidden=>{
+     if(hidden)Object.defineProperty(document,'hidden',{configurable:true,value:true})
+     else delete document.hidden
+     document.dispatchEvent(new Event('visibilitychange'))
+    },hidden)
+    try{
+     await session.send('Debugger.enable')
+     await hide(true)
+     await session.send('Debugger.pause')
+     await other.waitForFunction(()=>!document.querySelector('#squadSync').hidden&&/残り/.test(document.querySelector('#squadSync').textContent),null,{timeout:5000})
+     const before=await other.evaluate(()=>live.t)
+     await other.waitForTimeout(16000)
+     assert.equal(await other.evaluate(()=>live.t),before,'private clock must pause during an app switch')
+     await session.send('Debugger.resume')
+     await hide(false)
+     await Promise.all([host,guest].map(p=>p.waitForFunction(t=>live.t>t+.2&&document.querySelector('#squadSync').hidden,before,{timeout:6000})))
+     console.log('Recovered after',stage)
+    }finally{
+     await session.send('Debugger.disable').catch(()=>{})
+     await session.detach()
+    }
+   }
+  }
   if(relayTest){
    stage='guest rendering resumes after one interrupted update'
    await guest.evaluate(()=>{

@@ -8,13 +8,15 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false}={}){
+async function pair({holdInitial=false,publicMatch=false}={}){
  let now=1000
  function peer(slot){
-  const p={out:[]}
+  const p={out:[]},listeners={}
+  const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
+  p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
    init(api){p.api=api},lobby(){},play(){p.playing=true},
-   hud(players,me,sync){p.self=players.find(m=>m.slot===me);p.sync=sync},
+   hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
    error(why){assert.fail('Seat '+slot+' failed: '+why)}
   }
   const ZCoopNet={async open({onMessage,onPeers}){
@@ -27,7 +29,7 @@ async function pair({holdInitial=false}={}){
    }}
   }}
   const controller=vm.runInNewContext(source,{
-   ZGame,ZSquadUI,ZCoopNet,ZTeamRank:{init(){}},AbortController,addEventListener(){},
+   document,ZGame,ZSquadUI,ZCoopNet,ZTeamRank:{init(){}},AbortController,addEventListener(){},
    performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
@@ -52,7 +54,7 @@ async function pair({holdInitial=false}={}){
    if(input!==null)guest.engine.hud()
   }
  }
- await host.api.connect({mode:'private'})
+ await host.api.connect({mode:publicMatch?'public':'private'})
  await guest.api.connect({mode:'join',code:'a'.repeat(32)})
  host.join();guest.join();host.api.start()
  if(holdInitial)guest.receive(host.out.shift())
@@ -146,4 +148,60 @@ test('first wave has finite warning and hit radii on the guest, and enemies adva
  }
  step(45)
  assert.ok(Math.hypot(enemy.x-x,enemy.z-z)>.1)
+})
+
+test('an invitation survives 20 seconds in the background during the start handshake',async()=>{
+ const {host,guest,step}=await pair()
+ guest.hide(true)
+ step(1200,null,false,true)
+ assert.ok(host.sync&&host.seconds>=24&&host.seconds<=26)
+ assert.equal(host.game.t,0)
+ guest.hide(false)
+ step(40)
+ assert.ok(host.game.t>0&&guest.game.t>0&&!host.sync&&!guest.sync)
+})
+
+test('alternating phone apps keeps the invite paused until both return',async()=>{
+ const {host,guest,step}=await pair()
+ step(60)
+ const t=host.game.t,fire=host.game.fire
+ guest.hide(true)
+ step(900,null,false,true)
+ assert.equal(host.game.t,t)
+ assert.equal(host.game.fire,fire)
+ assert.ok(host.seconds>=29&&host.seconds<=31)
+ host.hide(true)
+ guest.hide(false)
+ step(900,{},true)
+ assert.equal(host.game.t,t)
+ assert.ok(guest.sync&&guest.seconds>0)
+ host.hide(false)
+ step(45)
+ assert.ok(host.game.t>t&&!host.sync&&!guest.sync)
+ const z=host.game.squad[1].z
+ step(18,{z:1})
+ assert.ok(host.game.squad[1].z>z&&guest.game.p.z>z)
+})
+
+test('a backgrounded host can resume without a stale movement burst',async()=>{
+ const {host,guest,step}=await pair()
+ step(45)
+ const z=host.game.squad[1].z,t=host.game.t
+ host.hide(true)
+ step(1200,{z:1},true)
+ assert.equal(host.game.t,t)
+ assert.ok(guest.sync&&guest.seconds>=24&&guest.seconds<=26)
+ host.hide(false)
+ step(30)
+ assert.equal(host.game.squad[1].z,z)
+ assert.ok(!guest.sync&&!host.sync)
+})
+
+test('a guest switching apps cannot pause a public team',async()=>{
+ const {host,guest,step}=await pair({publicMatch:true})
+ step(30)
+ guest.hide(true)
+ step(240,null)
+ assert.ok(host.game.t>4)
+ assert.equal(host.seconds,0)
 })

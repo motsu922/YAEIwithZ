@@ -1,0 +1,130 @@
+'use strict'
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const {start,guns}=require('../simulation.js')
+const dt=1/60
+function run(g,n,input){for(let i=0;i<n;i++)g.tick(dt,input)}
+function field(weapon='pistol',obstacles=[]){
+ const events=[],g=start(obstacles,502,e=>events.push(e))
+ Object.assign(g.p,{x:-10,z:-12,a:0,arsenal:['axe',weapon],rounds:4,shells:4})
+ g.action('swap',weapon)
+ const place=(x,z)=>{
+  const e=g.spawn('walker',g.p.x+x,g.p.z+z)
+  e.stun=20
+  return e
+ }
+ return {g,p:g.p,place,events}
+}
+for(const weapon of Object.keys(guns)){
+ test(weapon+' eases onto a visible target, waits for fire input and stops after a kill',()=>{
+  const {g,p,place,events}=field(weapon)
+  const e=place(4,0),ammo=guns[weapon].ammo,before=p[ammo]
+  run(g,11)
+  assert.equal(p.focusId,null)
+  assert.equal(p.a,0)
+  for(let i=0;i<110;i++){
+   const a=p.a
+   run(g,1)
+   assert.equal(p.focusId,e.id)
+   assert.ok(p.a>=a&&p.a-a<=1.25*dt+1e-7)
+   if(i<45)assert.equal(p.onTarget,false)
+  }
+  assert.ok(p.onTarget&&Math.abs(p.a-Math.PI/2)<.008)
+  assert.equal(p[ammo],before)
+  assert.ok(!events.some(o=>o.type==='shot'))
+  g.noise=1 // Don't introduce another target via the gunshot reinforcement wave.
+  g.action('attack')
+  assert.ok(e.dead)
+  assert.equal(p[ammo],before-1)
+  run(g,1)
+  assert.equal(p.focusId,null)
+  assert.equal(p.onTarget,false)
+ })
+}
+test('slight manual input, movement, first aid, dodging and weapon changes release the target',()=>{
+ const {g,p,place}=field()
+ const target=place(0,6)
+ run(g,20)
+ assert.ok(p.onTarget)
+ run(g,1,{look:-1.3})
+ assert.equal(p.a,-1.3)
+ assert.equal(p.focusId,null)
+ run(g,20,{aim:0})
+ assert.equal(p.focusId,null)
+ run(g,20)
+ assert.equal(p.focusId,target.id)
+ run(g,1,{x:-.1})
+ assert.equal(p.focusId,null)
+ run(g,20)
+ assert.equal(p.focusId,target.id)
+ p.hp=40
+ g.action('heal')
+ run(g,25)
+ assert.equal(p.focusId,null)
+ g.cancelHold()
+ run(g,20)
+ assert.equal(p.focusId,target.id)
+ g.action('dodge',0)
+ run(g,1)
+ assert.equal(p.focusId,null)
+ run(g,50)
+ assert.equal(p.focusId,target.id)
+ g.action('swap','axe')
+ run(g,25)
+ assert.equal(p.focusId,null)
+})
+test('no lock through cover, outside the frame, beyond weapon range or in darkness',()=>{
+ const {g,p,place}=field('pistol',[{x:-10,z:-8,r:.6}])
+ place(0,6);place(-15,0)
+ const visible=place(7,0)
+ run(g,24,{onScreen:e=>e!==visible})
+ assert.equal(p.focusId,null)
+ run(g,1)
+ assert.equal(p.focusId,visible.id)
+ g.t=85;g.rush=true
+ run(g,4)
+ assert.equal(p.focusId,null)
+ g.action('lantern')
+ run(g,4)
+ assert.equal(p.focusId,visible.id)
+ p.oil=dt/2
+ run(g,1)
+ assert.equal(p.focusId,null)
+})
+test('shortest turn across the angle seam and a stable choice between nearby targets',()=>{
+ const {g,p,place}=field()
+ p.a=Math.PI-.18
+ const a=place(-.3,-6),b=place(1.5,-7)
+ run(g,15)
+ assert.equal(p.focusId,a.id)
+ assert.ok(p.a>Math.PI-.18)
+ b.z=p.z-5.8
+ run(g,26)
+ assert.equal(p.focusId,a.id)
+ assert.ok(p.onTarget)
+ a.dead=.001
+ run(g,1)
+ assert.equal(p.focusId,b.id)
+ assert.equal(p.onTarget,false)
+})
+
+test('one shotgun shell covers 30 degrees, retains the central cluster and respects cover',()=>{
+ const {g,p,events,place}=field('shotgun')
+ const sides=[-1,1].map(s=>place(s*1.96,7))
+ const center=place(0,4)
+ const outside=place(2.5,7)
+ g.action('attack',0)
+ const shots=events.filter(o=>o.type==='shot')
+ assert.equal(p.shells,3)
+ assert.equal(shots.length,7)
+ assert.equal(shots.filter(o=>!o.silent).length,1)
+ assert.ok(Math.abs((shots[6].a-shots[0].a)*180/Math.PI-30)<1e-7)
+ assert.deepEqual(shots.slice(2,5).map(o=>o.a),[-.07,0,.07])
+ assert.equal(center.max-center.hp,3*guns.shotgun.damage)
+ assert.ok(sides.every(e=>e.hp===e.max-guns.shotgun.damage))
+ assert.equal(outside.hp,outside.max)
+ const blocked=field('shotgun',[{x:-9.12,z:-8.7,r:.3}])
+ const hidden=blocked.place(1.96,7)
+ blocked.g.action('attack',0)
+ assert.equal(hidden.hp,hidden.max)
+})

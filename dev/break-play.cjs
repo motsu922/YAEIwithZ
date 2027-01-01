@@ -108,6 +108,8 @@ async function main(){
   const lost=await until('bite')
   assert.deepEqual([lost.result,lost.reason],['lose','bite'])
   await frame()
+  assert(await page.locator('body[data-mode=dying]').count())
+  await frame(19)
   assert(await page.locator('body[data-mode=lose] #go').isVisible())
   await page.locator('#go').click()
   const reset=await facing('tent')

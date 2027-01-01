@@ -5,6 +5,32 @@ const { test } = require('node:test')
 const { start, DAY, score, dist } = require('../simulation.js')
 const dt = 1 / 60
 
+test('the last shot follows exactly the lethal bite, including a simultaneous swarm',()=>{
+  for(const vaccine of [0,1]){
+    const g=start([],502),p=g.p
+    Object.assign(p,{x:-10,z:-10,vaccine,inv:0})
+    const pack=[g.spawn('runner',-10,-9),g.spawn('walker',-9,-10),g.spawn('brute',-11,-10)]
+    for(const e of pack)e.windup=.001
+    g.tick(dt)
+    assert.equal(g.result,'lose')
+    assert.equal(g.reason,'bite')
+    assert.equal(g.biter,pack[vaccine])
+    const time=g.t
+    g.tick(dt,{attack:true})
+    assert.equal(g.t,time)
+    assert.equal(g.biter,pack[vaccine])
+  }
+})
+test('a vaccine saves the player without triggering the final shot',()=>{
+  const g=start([],502),p=g.p
+  Object.assign(p,{x:-10,z:-10,vaccine:1,inv:0})
+  g.spawn('runner',-10,-9).windup=.001
+  g.tick(dt)
+  assert.ok(p.hp>0&&p.hp<100)
+  assert.equal(g.biter,undefined)
+  assert.equal(g.result,'')
+})
+
 // Synthetic YAEI layout. Keep the fire, tent and player away from random drops.
 function camp({ sections = [], obstacles = [], fire, prior } = {}) {
   const barriers = sections.map((s, i) => ({

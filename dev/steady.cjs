@@ -49,6 +49,45 @@ test('a direct axe tap cannot be rotated by a target inside the swing',()=>{
  assert.equal(events.find(e=>e.type==='swing').a,0)
  assert.ok(e.hp<e.max)
 })
+test('slight frontal axe correction is symmetric, bounded and tapers at the cone edge',()=>{
+ const rad=Math.PI/180
+ for(const deg of [-23,-22.49,-13,-.3,0,.3,13,22.49,23]){
+  const {g,p,place,events}=field('axe')
+  const delta=deg*rad,target=place(2*Math.sin(delta),2*Math.cos(delta))
+  g.action('attack')
+  if(!deg||Math.abs(deg)>22.5)assert.equal(p.a,0)
+  else{
+   assert.equal(Math.sign(p.a),Math.sign(deg))
+   assert.ok(Math.abs(p.a)<Math.min(6*rad,Math.abs(delta)))
+   if(Math.abs(deg)>22)assert.ok(Math.abs(p.a)<.02*rad)
+  }
+  assert.equal(events.find(e=>e.type==='swing').a,p.a)
+  assert.ok(target.hp<target.max)
+ }
+})
+test('axe assist follows the latest stick across the angle seam and keeps the full sweep aligned',()=>{
+ const {g,p,place,events}=field('axe')
+ const rad=Math.PI/180,heading=178*rad
+ const at=(deg,d)=>place(d*Math.sin(heading+deg*rad),d*Math.cos(heading+deg*rad))
+ const main=at(12,2),nearer=at(-19,1.2),inside=at(78,2),outside=at(-73,2)
+ run(g,1,{x:Math.sin(heading),z:Math.cos(heading),attack:true})
+ assert.ok(p.a>Math.PI&&p.a-heading<6*rad)
+ assert.equal(events.find(e=>e.type==='swing').a,p.a)
+ for(const target of [main,nearer,inside])assert.ok(target.hp<target.max)
+ assert.equal(outside.hp,outside.max)
+})
+test('axe assist ignores hidden, obstructed, dead, distant or explicitly aimed targets',()=>{
+ for(const reason of ['hidden','cover','dead','far','manual','centered']){
+  const {g,p,place}=field('axe',reason==='cover'?[{x:-9.8,z:-11,r:.3}]:[])
+  const target=place(.4,reason==='far'?3:2)
+  if(reason==='hidden')g.sight=()=>0
+  if(reason==='dead')target.dead=.01
+  if(reason==='centered')place(0,2.2)
+  g.action('attack',reason==='manual'?0:null)
+  assert.equal(p.a,0,reason)
+  if(reason==='cover'||reason==='far')assert.equal(target.hp,target.max)
+ }
+})
 for(const weapon of Object.keys(guns)){
  test(weapon+' eases onto a visible target, waits for fire input and stops after a kill',()=>{
   const {g,p,place,events}=field(weapon)

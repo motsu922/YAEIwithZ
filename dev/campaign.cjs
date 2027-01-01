@@ -103,6 +103,17 @@ async function main(){
    assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===3&&!document.querySelector('#craftMenu')))
   }
   if(wk)await page.selectOption('#language','es')
+  const home=url.hostname==='motsu922.github.io'?'https://motsu922.github.io/himitsukichi-seven-days/':'https://yaei-wild-camp-922.web.app/'
+  const checkHome=async selector=>{
+   const link=page.locator(selector+' .toYaei')
+   assert.equal(await link.evaluate(a=>a.href),home)
+   assert.match(await link.innerText(),/YAEI/)
+   assert(await link.evaluate(a=>{
+    const r=a.getBoundingClientRect()
+    return r.height>=44&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+   }))
+  }
+  await checkHome('#intro')
   await shot('intro')
   await page.click('#intro .openRanks')
   await page.waitForFunction(()=>document.querySelector('#posts').textContent!=='…')
@@ -152,6 +163,7 @@ async function main(){
   assert.deepEqual(scores,[4300,high])
   assert.equal(await best(),high)
   await shareLink(page,'#panel',2,high)
+  await checkHome('#panel')
   await verifyRow('#panel',high)
   await shot('ranking-day2')
   await page.click('#ranking header button')

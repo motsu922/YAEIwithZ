@@ -1,14 +1,17 @@
-// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay]
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--webkit]
 // Default transport is BroadcastChannel. --rtc uses real data channels,
 // anonymous emulator identities and local Firestore rules on port 18533.
+// --relay requires TURN from the first offer and uses a loopback TURN server.
 // All public network requests are blocked in both modes.
 'use strict'
-const {chromium}=require('playwright')
+const wk=process.argv.includes('--webkit')
+const {chromium,webkit}=require('playwright')
 const assert=require('node:assert/strict'),path=require('node:path')
 const url=new URL(process.argv[2]),size=process.argv.includes('--two')?2:4
 assert.equal(url.origin,'http://127.0.0.1:'+url.port)
 const privateCode='1'.repeat(32)
 const rtc=process.argv.includes('--rtc')
+assert(!wk||!rtc,'Windows WebKit supports the local message transport only')
 const relayTest=process.argv.includes('--relay')
 assert(!relayTest||rtc,'Relay test requires --rtc')
 const background=process.argv.includes('--background')
@@ -58,24 +61,31 @@ async function setupRTC(page,relay){
   const RTC=window.RTCPeerConnection,original=window.fetch
   window.RTCPeerConnection=class extends RTC{
    constructor(config){
-    const relay=config.iceTransportPolicy==='relay'
-    if(relay&&(!localServers||config.iceServers[0]?.urls[0]!=='turn:turn.cloudflare.com:3478?transport=udp'))throw Error('Bad relay config')
+    const relay=config?.iceTransportPolicy==='relay'
+    if(relay!==!!localServers||relay&&config.iceServers?.[0]?.urls?.[0]!=='turn:turn.cloudflare.com:3478?transport=udp'){
+     // Keep a record even if the app catches the constructor failure and retries.
+     window.invalidRtc++
+     throw Error('Unexpected RTC transport')
+    }
     super(relay?{iceServers:localServers,iceTransportPolicy:'relay'}:{iceServers:[]})
-    this.usingRelay=relay
     window.rtcCount++
    }
-   async setRemoteDescription(desc){
-    if(!this.usingRelay&&desc.type==='answer'&&window.breakDirect){
-     // Simulate the observed failure after a valid answer, before open.
-     window.breakDirect=false
-     Object.defineProperty(this,'connectionState',{value:'failed'})
-     this.onconnectionstatechange()
-     return
+  }
+  // Reproduce a path on which control messages arrive but a single
+  // oversized world message would leave the guest clock stuck at zero.
+  window.rtcChunks=0
+  if(localServers){
+   const send=RTCDataChannel.prototype.send
+   RTCDataChannel.prototype.send=function(data){
+    if(typeof data!=='string'||new TextEncoder().encode(data).length>920){
+     window.invalidRtc++
+     throw Error('Oversized message')
     }
-    return super.setRemoteDescription(desc)
+    if(data.startsWith('+'))window.rtcChunks++
+    return send.call(this,data)
    }
   }
-  window.rtcCount=0;window.relayRequests=0
+  window.invalidRtc=0;window.rtcCount=0;window.relayRequests=0
   window.fetch=async(url,options)=>{
    if(localServers&&url==='https://relay.invalid/ice'){
     if(window.rejectRelay){window.rejectRelay=false;return new Response('{}',{status:503})}
@@ -142,7 +152,7 @@ function mockConnection(){
  }
 }
 async function main(){
- const browser=await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader',
+ const browser=wk?await webkit.launch():await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader',
   '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']})
  const errors=[],pages=[],traffic=[]
  const relay=relayTest?await require('./turn-loopback.cjs').startRelay():null
@@ -225,13 +235,50 @@ async function main(){
     document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.textContent===String(id+1),[id,n])))
   }
+  async function checkPeers(expected){
+   if(!rtc)return
+   const counts=await Promise.all(pages.map(p=>p.evaluate(()=>[invalidRtc,rtcCount,relayRequests])))
+   assert.deepEqual(counts,expected.map(n=>[0,n,relayTest?n:0]),'Unexpected transport, peer count or authorized TURN requests')
+   if(relayTest&&expected[0])assert(relay.relayed>0,'No packets reached the local TURN server')
+  }
   const member=(id,predicate)=>Promise.all(pages.map(p=>p.waitForFunction(([id,check])=>{
    const m=live.squad.find(m=>m.slot===id)
    if(!m)return false
    if(check==='lit')return m.lantern&&m.oil>0
-   if(check==='move')return m.z>4.5
    if(check==='swing')return m.swing>0
+   if(check==='idle')return !m.swing&&!m.cool
   },[id,predicate])))
+  async function touchControls(host,guest){
+   const cdp=wk?null:await guest.context().newCDPSession(guest)
+   const send=(type,...touchPoints)=>cdp?cdp.send('Input.dispatchTouchEvent',{type,touchPoints}):
+    guest.evaluate(([type,point])=>{
+     // The WebKit port does not expose a CDP touch dispatcher.
+     const t=type==='touchStart'?{target:document.elementFromPoint(point.x,point.y),identifier:point.id}:window.contact
+     if(point)Object.assign(t,{clientX:point.x,clientY:point.y})
+     window.contact=point?t:null
+     const touches=point?[t]:[]
+     t.target.dispatchEvent(Object.assign(new Event(type.toLowerCase(),{bubbles:true,cancelable:true}),
+      {touches,changedTouches:[t],targetTouches:touches}))
+    },[type,touchPoints[0]])
+   const center=selector=>guest.locator(selector).evaluate(el=>{
+    const r=el.getBoundingClientRect()
+    return {x:r.x+r.width/2,y:r.y+r.height/2,id:0}
+   })
+   try{
+    stage='guest touch movement'
+    const z=await host.evaluate(()=>live.squad[1].z)
+    const stick=await center('#stick')
+    await send('touchStart',stick)
+    try{
+     await send('touchMove',{...stick,y:stick.y+42})
+     await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z>z+.4,z)))
+    }finally{await send('touchEnd')}
+    stage='guest touch attack'
+    // Hold through a host tick and a guest snapshot, even on software rendering.
+    await send('touchStart',await center('#fight [data-act=attack]'))
+    try{await member(1,'swing')}finally{await send('touchEnd')}
+   }finally{await cdp?.detach()}
+  }
   if(dropin){
    stage='default solo'
    const host=await open(0),guest=await open(1),third=size>2?await open(2):null
@@ -307,6 +354,7 @@ async function main(){
     await joinRunning(third,3)
     await shot(third,'dropin-third')
    }
+   await checkPeers(third?[2,1,1]:[1,1])
    stage='close recruitment without kicking players'
    await host.tap('#squadLeave')
    await host.tap('#squadLock')
@@ -343,7 +391,10 @@ async function main(){
   await host.tap('#squadOpen')
   for(const id of ['#squadNotice','#squadDropNotice']){
    const text=await host.textContent(id)
-   assert.match(text,/P2P/)
+   if(relayTest){
+    assert.match(text,/中継サーバー/)
+    assert.doesNotMatch(text,/P2P/i)
+   }else assert.match(text,/P2P/)
    assert.match(text,/IP/)
    assert.doesNotMatch(text,/Firebase/i)
   }
@@ -361,11 +412,14 @@ async function main(){
   assert.deepEqual(await guest.evaluate(()=>opens),[],'Opening a link must not auto-connect')
   if(relayTest){
    stage='temporary failure obtaining a relay credential'
-   await guest.evaluate(()=>{window.breakDirect=true;window.rejectRelay=true})
+   await guest.evaluate(()=>window.rejectRelay=true)
    await guest.tap('#squadJoin')
    await guest.waitForSelector('#squadRetry')
-   assert.match(await guest.innerText('#squadError'),/中継サーバー/)
-   await guest.evaluate(()=>window.breakDirect=true)
+   const error=await guest.innerText('#squadError')
+   assert.match(error,/中継サーバー/)
+   assert.doesNotMatch(error,/P2P/i)
+   assert.equal(await guest.evaluate(()=>rejectRelay),false)
+   await checkPeers([0,0])
    await guest.tap('#squadRetry')
   }else if(background){
    stage='permission rejection is not a full room'
@@ -404,21 +458,39 @@ async function main(){
   }else await guest.tap('#squadJoin')
   await host.waitForSelector('#squadStart:enabled')
   assert(await guest.isHidden('#squadStart'))
-  if(relayTest){
-   assert.deepEqual(await Promise.all(pages.map(p=>p.evaluate(()=>relayRequests))),[1,1])
-   assert(relay.relayed>0)
-  }
+  await checkPeers([1,1])
   await shot(host,'invite')
   stage='private game'
   await start(host,2)
+  if(relayTest){
+   stage='guest rendering resumes after one interrupted update'
+   await guest.evaluate(()=>{
+    const update=ZSound.update
+    ZSound.update=()=>{
+     ZSound.update=update
+     window.interruptedAt=live.t
+     throw Error('Transient device error')
+    }
+   })
+   await guest.waitForFunction(()=>live.t>window.interruptedAt+.2)
+  }
   await guest.tap('#lamp')
   await member(1,'lit')
   assert(!(await host.evaluate(()=>live.p.lantern)),'Guest must not toggle the host’s lantern')
-  await guest.keyboard.down('s')
-  try{await member(1,'move')}finally{await guest.keyboard.up('s')}
-  stage='attack'
+  await touchControls(host,guest)
+  stage='guest keyboard movement and attack'
+  const backFrom=await host.evaluate(()=>live.squad[1].z)
+  await guest.keyboard.down('w')
+  try{
+   await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z<z-.4,backFrom)))
+  }finally{await guest.keyboard.up('w')}
+  await member(1,'idle')
   await guest.keyboard.down('j')
   try{await member(1,'swing')}finally{await guest.keyboard.up('j')}
+  if(relayTest){
+   assert(await host.evaluate(()=>rtcChunks>0))
+   await guest.waitForFunction(()=>live.t>.15&&document.querySelector('#squadSync').hidden)
+  }
   await shot(guest,'guest')
   stage='guest can act while the host is down'
   await host.evaluate(()=>Object.assign(live.squad[0],{hp:0,down:1,turn:0}))
@@ -442,7 +514,6 @@ async function main(){
    const p=pages[id]||await open(id)
    if(id===2)await p.setViewportSize({width:844,height:390})
    await p.tap('#squadOpen')
-   if(relayTest&&id===2)await p.evaluate(()=>window.breakDirect=true)
    await p.tap('#squadPublic')
    await host.waitForFunction(n=>document.querySelectorAll('#squadRoster .occupied').length===n,id+1)
    assert(await p.isHidden('#squadCopy'))
@@ -536,17 +607,15 @@ async function main(){
    if(rtc)assert(await page.evaluate(()=>rtcCount>0),'WebRTC peer missing')
   }
   await verifyResult(host,guest)
-  if(relayTest&&size===4){
-   assert.deepEqual(await Promise.all(pages.map(p=>p.evaluate(()=>relayRequests))),[2,1,1,0])
-   console.log('TURN: same seat fallback, mixed direct/relay team of four, no credentials for direct pair,',relay.relayed,'loopback packets')
-  }
+  await checkPeers(size===4?[4,2,1,1]:[2,2])
+  if(relayTest)console.log('TURN: relay from first offer, credential retry, all peers relayed,',relay.relayed,'loopback packets')
   if(rtc)assert(traffic.every(count=>count()>0),'Each player should use local signaling')
   for(const page of pages.slice().reverse()){
    await page.tap('#squadHome')
    await page.waitForSelector('body[data-mode=intro] #squadOpen')
   }
   assert.deepEqual(errors,[])
-  console.log('Edge OK:',rtc?'WebRTC + Firestore emulator':'BroadcastChannel','private invitation, guest controls, host exit, public '+size+'-player match, shared loot, giving, revival, friendly fire, conversion, spectating, rescue, no solo ranking or external requests')
+  console.log(wk?'WebKit OK:':'Edge OK:',rtc?'WebRTC + Firestore emulator':'BroadcastChannel','private invitation, guest controls, host exit, public '+size+'-player match, shared loot, giving, revival, friendly fire, conversion, spectating, rescue, no solo ranking or external requests')
  }catch(err){
   console.error('Co-op stage:',stage,errors)
   for(const p of pages)console.error(await p.evaluate(()=>({

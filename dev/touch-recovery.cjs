@@ -21,6 +21,10 @@ async function test(page){
   const start=ZGame.start
   ZGame.start=(...args)=>window.live=start(...args)
   document.querySelector('#start').click()
+ })
+ // Solo entry now awaits the drop-in check, even when no room is available.
+ await page.waitForFunction(()=>!!window.live)
+ await page.evaluate(()=>{
   const tick=live.tick
   live.tick=(dt,input)=>{
    window.lastInput={x:input.x,z:input.z,attack:input.attack}

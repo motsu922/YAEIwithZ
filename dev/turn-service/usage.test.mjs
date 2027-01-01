@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readUsage} from './usage.mjs'
+import {readUsage,hasMoQ} from './usage.mjs'
 
 const env={CF_ACCOUNT_ID:'0123456789abcdef'.repeat(2),CF_ANALYTICS_TOKEN:'dummy-test-only'}
 const unavailable={message:'Realtime usage unavailable'}
@@ -8,6 +8,27 @@ const aliases=['turn0','sfu0','turn7','sfu7','turn14','sfu14','turn21','sfu21','
 const blank=()=>Object.fromEntries(aliases.map(k=>[k,[]]))
 const row=egressBytes=>[{sum:{egressBytes}}]
 const payload=(...accounts)=>({data:{viewer:{accounts}}})
+
+test('only a complete, authenticated empty relay list establishes absence of MoQ',async t=>{
+ const empty={success:true,errors:[],result:[],result_info:{count:0,total:0}}
+ let answer=empty
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+  assert.equal(url,'https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/moq/relays')
+  assert.equal(init.headers.Authorization,'Bearer '+env.CF_ANALYTICS_TOKEN)
+  assert.equal(init.method,'GET')
+  assert.equal(init.redirect,'manual')
+  assert.equal(init.cache,'no-store')
+  return Response.json(answer)
+ })
+ assert.equal(await hasMoQ(env),false)
+ answer={...empty,result_info:{count:0,total:2}}
+ assert.equal(await hasMoQ(env),true)
+ for(answer of [null,{...empty,success:false},{...empty,errors:[{}]},{...empty,result:null},
+  {...empty,result_info:null},{...empty,result_info:{count:0}},{...empty,result_info:{count:0,total:-1}},
+  {...empty,result:[{}]},{...empty,result_info:{count:0,total:'0'}}]){
+  await assert.rejects(hasMoQ(env))
+ }
+})
 
 test('fixed authenticated endpoint, no key restrictions, sums TURN and SFU over all 32 UTC dates',async t=>{
  let query

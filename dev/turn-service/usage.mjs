@@ -30,11 +30,33 @@ function report(now){
  return fields
 }
 
+function credentials({CF_ACCOUNT_ID:accountTag,CF_ANALYTICS_TOKEN:token}){
+ requireValue(typeof accountTag==='string'&&/^[a-f0-9]{32}$/i.test(accountTag))
+ requireValue(typeof token==='string'&&/^[\x21-\x7e]{1,4096}$/.test(token))
+ return {accountTag,token}
+}
+
+// The checkout includes MoQ in the shared allowance. Its relay list can
+// establish absence, but does not provide usable historical egress totals.
+export async function hasMoQ(env){
+ const {accountTag,token}=credentials(env)
+ const response=await fetch('https://api.cloudflare.com/client/v4/accounts/'+accountTag+'/moq/relays',{
+  method:'GET',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(4000),
+  headers:{Authorization:'Bearer '+token}
+ })
+ requireValue(response.status===200&&!response.redirected)
+ const body=await response.json()
+ requireValue(body?.success===true&&!body.error)
+ requireValue(body.errors==null||(Array.isArray(body.errors)&&!body.errors.length))
+ const {count,total}=body.result_info??{}
+ requireValue(Array.isArray(body.result)&&count===body.result.length)
+ requireValue(Number.isSafeInteger(total)&&total>=count)
+ return total>0
+}
+
 export async function readUsage(env,nowMs=Date.now()){
  try{
-  const {CF_ACCOUNT_ID:accountTag,CF_ANALYTICS_TOKEN:token}=env
-  requireValue(typeof accountTag==='string'&&/^[a-f0-9]{32}$/i.test(accountTag))
-  requireValue(typeof token==='string'&&/^[\x21-\x7e]{1,4096}$/.test(token))
+  const {accountTag,token}=credentials(env)
   const fields=report(nowMs)
   const query=`query RealtimeUsage($accountTag: String!) {
    viewer { accounts(filter: {accountTag: $accountTag}) {

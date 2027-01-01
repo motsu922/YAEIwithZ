@@ -166,7 +166,10 @@ async function main(){
     const response=await route.fetch()
     const setup=rtc?localConnection:mockConnection
     let code=await response.text()
-    if(relayTest)code=code.replace("const relayEndpoint=''","const relayEndpoint='https://relay.invalid/ice'")
+    // Never send emulator identities or test invites to a live Worker.
+    const endpoint=/const relayEndpoint='[^']*'/
+    assert.match(code,endpoint)
+    code=code.replace(endpoint,relayTest?"const relayEndpoint='https://relay.invalid/ice'":"const relayEndpoint=''")
     return route.fulfill({response,body:code+'\n;('+setup.toString()+')()\n'})
    }
    return route.continue()

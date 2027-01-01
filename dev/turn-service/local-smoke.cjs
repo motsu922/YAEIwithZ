@@ -17,6 +17,13 @@ const mf=new Miniflare({workers:[{config:{name:"test",compatibilityDate:'2026-01
     logs.push(hostname)
     if(hostname==='firestore.googleapis.com')return Response.json([{missing:(await req.json()).documents[0]}])
     if(hostname==='api.cloudflare.com'){
+      if(pathname==='/client/v4/accounts/'+room+'/moq/relays'){
+       assert.equal(req.method,'GET')
+       assert.equal(req.headers.get('Authorization'),'Bearer mock-analytics')
+       logs.push('MOQ')
+       return Response.json({success:true,errors:[],result:[],result_info:{total:0,count:0}})
+      }
+      assert.equal(pathname,'/client/v4/graphql')
       const sums=Object.fromEntries([0,7,14,21,28].flatMap(n=>[['turn'+n,[]],['sfu'+n,[]]]))
       sums.turn28=[{sum:{egressBytes:amount}}]
       return Response.json({data:{viewer:{accounts:[sums]}}})
@@ -41,6 +48,7 @@ const send=()=>mf.dispatchFetch('https://local.invalid/ice',{method:'POST',heade
   amount++
   for(let i=0;i<55&&logs.filter(x=>x==='REVOKE').length<2;i++)await new Promise(r=>setTimeout(r,1000))
   console.log('After real alarm',logs)
+  assert.equal(logs.filter(x=>x==='MOQ').length,2)
   assert.equal(logs.filter(x=>x==='REVOKE').length,2)
   assert.equal((await send()).status,429)
   console.log('PASS: no new grants after 900GB')

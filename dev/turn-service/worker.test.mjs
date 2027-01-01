@@ -39,6 +39,9 @@ function fixture(t){
  upstream.analytics=()=>Response.json({data:{viewer:{accounts:[account]}}})
  t.mock.method(globalThis,'fetch',async(url,opts)=>{
   if(url==='https://api.cloudflare.com/client/v4/graphql')return upstream.analytics(opts)
+  if(String(url).split('?')[0]==='https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/moq/relays'){
+   return Response.json({success:true,errors:[],result:[],result_info:{total:0,count:0}})
+  }
   calls.push({url,...opts})
   return url.includes(':batchGet')?upstream.membership(opts):upstream.issue(opts)
  })

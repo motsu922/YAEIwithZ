@@ -8,9 +8,15 @@ function fixture(t){
  const env={TURN_ENABLED:'true',TURN_KEY_ID:'test-key',TURN_KEY_API_TOKEN:'mock-turn',
   CF_ACCOUNT_ID:'b'.repeat(32),CF_ANALYTICS_TOKEN:'mock-analytics'}
  const f={env,now:Date.UTC(2026,0,31,12),alarm:null,turn:880*GB,sfu:20*GB-1,
-  reads:0,grants:0,revokes:[],revokeStatus:204}
+  reads:0,grants:0,revokes:[],revokeStatus:204,moqCalls:[],relays:[]}
  t.mock.method(Date,'now',()=>f.now)
  t.mock.method(globalThis,'fetch',async (url,options)=>{
+  if(String(url).split('?')[0]==='https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/moq/relays'){
+   f.moqCalls.push({method:options.method??'GET',token:new Headers(options.headers).get('Authorization')})
+   if(f.moqFailure)return Response.json({success:false,errors:[{message:'denied'}]},{status:403})
+   const count=f.relays.length
+   return Response.json({success:true,errors:[],result:f.relays,result_info:{total:count,count}})
+  }
   if(url==='https://api.cloudflare.com/client/v4/graphql'){
    f.reads++
    if(f.analyticsFailure)return Response.json({errors:[{message:'denied'}]},{status:403})
@@ -118,6 +124,7 @@ test('watchdog keeps checking an idle relay and stops when its grants expire',as
   assert.ok(f.alarm>f.now&&f.alarm<=f.now+45_000)
   await f.wake()
   assert.equal(f.reads,i+2)
+  assert.equal(f.moqCalls.length,i+2)
  }
  assert.equal(f.revokes.length,0)
  f.restart()
@@ -125,6 +132,44 @@ test('watchdog keeps checking an idle relay and stops when its grants expire',as
  assert.ok(f.now>=started+600_000)
  assert.equal(f.alarm,null)
  assert.equal(f.revokes.length,0)
+})
+
+test('MoQ detected by the watchdog cancels grants and persists a 32-day hold even after deletion',async t=>{
+ const f=fixture(t)
+ assert.equal((await f.issue()).status,200)
+ assert.deepEqual(f.moqCalls,[{method:'GET',token:'Bearer mock-analytics'}])
+ f.relays=[{uid:'mock-relay'}]
+ await f.wake()
+ const detected=f.now
+ assert.equal(f.revokes.length,1)
+ assert.equal((await f.issue()).status,429)
+ f.restart()
+ f.relays=[]
+ f.now=detected+day
+ assert.equal((await f.issue()).status,429)
+ f.now=detected+32*day-1
+ assert.equal((await f.issue()).status,429)
+ assert.equal(f.grants,1)
+ f.now++
+ assert.equal((await f.issue()).status,200)
+ assert.equal(f.grants,2)
+})
+
+test('MoQ metadata failure stops active grants and prevents issuance until a fresh check succeeds',async t=>{
+ const f=fixture(t)
+ assert.equal((await f.issue()).status,200)
+ f.moqFailure=true
+ await f.wake()
+ assert.equal(f.revokes.length,1)
+ f.restart()
+ assert.equal((await f.issue()).status,503)
+ f.now+=60_000
+ assert.equal((await f.issue()).status,503)
+ assert.equal(f.grants,1)
+ f.moqFailure=false
+ f.now+=60_000
+ assert.equal((await f.issue()).status,200)
+ assert.equal(f.grants,2)
 })
 
 test('analytics failure cancels active grants and admission requires a fresh report',async t=>{

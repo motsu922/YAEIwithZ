@@ -1,4 +1,4 @@
-import {readUsage} from './usage.mjs'
+import {readUsage,hasMoQ} from './usage.mjs'
 
 // Deploy separately from the game. The client receives expiring TURN
 // credentials only. Firebase handles authentication and room membership.
@@ -155,9 +155,14 @@ export class TurnQuota {
   // Refresh a little early for requests so a normal 4 s issuer call
   // cannot outlast the cached observation and tear down healthy seats.
   if(!wantsGrant||!state.checked||now<state.checked||now-state.checked>=interval-5000){
-   let usage
-   try{usage=await readUsage(this.env,now)}catch{}
-   if(!Number.isSafeInteger(usage)||usage<0){
+   const [bytes,moq]=await Promise.allSettled([readUsage(this.env,now),hasMoQ(this.env)])
+   if(moq.value===true){
+    // Deleting a relay does not erase traffic it may have generated.
+    state.blockedUntil=now+32*day
+    return this.stop(state,now)
+   }
+   const usage=bytes.value
+   if(moq.value!==false||!Number.isSafeInteger(usage)||usage<0){
     state.checked=0
     state.retryAfter=now+interval
     return this.stop(state,now)

@@ -31,6 +31,7 @@ Worker は認証情報、招待コード、IP をログに出力しません。�
 
 [Realtime の無料枠](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) は TURN と SFU で月間合計 1,000 GB です。この Worker は、対象アカウントの全 TURN キーと全 SFU アプリの送信量を合計して **900 GB（900,000,000,000 バイト）以上** で発行を止めます。集計対象は今日を含む直近 32 日分（UTC）です。請求日のずれに備えて月初にも前月分を含めるため、停止期間が請求月をまたぐことがあります。
 
+- 申込画面では MoQ Relay も無料枠を共有します。[MoQ の一覧 API](https://developers.cloudflare.com/api/realtime/moq/relays/methods/list/) は過去の転送量を返さないので、MoQ Relay を検出すると 32 日間発行を停止し、その後の再確認で残っていれば延長します。一覧を取得できない間も発行を見合わせます。監視の合間に作成・削除された MoQ の利用は検出できないため、同じアカウントで新たに MoQ を使う際には集計方法の再確認が必要です。
 - 全拠点で 1 個の SQLite 版 Durable Object を共有します。最初の発行前に集計し、認証情報が有効な間は新規の参加がなくても[アラーム](https://developers.cloudflare.com/durable-objects/api/alarms/)で約 45 秒ごとに再確認します。
 - 上限到達、集計の失敗や欠落、手動停止時には、この Worker が発行した有効な認証情報を[取り消します](https://developers.cloudflare.com/realtime/turn/generate-credentials/#revoke-credentials)。取り消しの失敗時は約 10 秒後に再試行します。ほかのサービスの認証情報には触れません。
 - 上限到達後は UTC 翌日以降の再集計で 900 GB 未満になるまで停止します。集計失敗時は 45 秒後以降に再確認します。取り消し待ちがある間は発行しません。
@@ -41,7 +42,7 @@ Worker は認証情報、招待コード、IP をログに出力しません。�
 
 1. `wrangler.example.toml` をローカルの `wrangler.toml` に複製し、`CF_ACCOUNT_ID` に TURN と同じ Cloudflare アカウントの ID を指定します。Worker 名、2 つの `namespace_id` の重複を避けます。[回数制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) は拠点ごとの目安で、1 分間に IP ごとに 24 回、部屋の同じ席につき 6 回です。
 2. このディレクトリで `npx wrangler deploy --dry-run` を確認し、`TURN_ENABLED = "false"` のまま `npx wrangler deploy` を実行します。
-3. 専用の TURN キー ID とシークレットを `TURN_KEY_ID` と `TURN_KEY_API_TOKEN` に登録します。同じアカウントだけに限定した [Account Analytics の読み取り用トークン](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/) を `CF_ANALYTICS_TOKEN` に登録します。それぞれ [Wrangler の secret put](https://developers.cloudflare.com/workers/configuration/secrets/) を使用し、秘密値をコマンド引数やリポジトリに含めません。
+3. 専用の TURN キー ID とシークレットを `TURN_KEY_ID` と `TURN_KEY_API_TOKEN` に登録します。同じアカウントだけに限定した [Account Analytics の読み取り権限](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/) と [MoQ の読み取り権限](https://developers.cloudflare.com/moq/use-the-api/) を持つトークンを `CF_ANALYTICS_TOKEN` に登録します。それぞれ [Wrangler の secret put](https://developers.cloudflare.com/workers/configuration/secrets/) を使用し、秘密値をコマンド引数やリポジトリに含めません。
 4. 本番アカウントで `usage.mjs` の `readUsage` が 32 日分を返し、管理画面と整合することを確認します。集計権限や保持期間にエラーがあれば有効化を保留します。
 5. Firestore ルールを確認し、`TURN_ENABLED = "true"` にして再デプロイします。ゲームの `coop-net.js` の `relayEndpoint` に Worker の HTTPS URL（末尾は `/ice`）を設定します。限定した招待で直接接続時の発行が 0 件、直接接続失敗時に対象の 2 端末だけが中継されることを確認してからゲームを公開します。
 

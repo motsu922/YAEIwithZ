@@ -170,7 +170,9 @@ async function rules(){
 }
 async function browser(){
  const {chromium}=require('playwright')
+ // This scenario explicitly tests behavior when no relay is configured.
  const source=fs.readFileSync(__dirname+'/../coop-net.js','utf8')
+  .replace(/const relayEndpoint='[^']*'/,"const relayEndpoint=''")
  const engine=await chromium.launch({channel:'msedge'})
  try{
   const page=await engine.newPage()

@@ -97,7 +97,7 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
   const before = p.stamina
   g.action('dodge', 0)
   g.action('dodge', 0)
-  assert(Math.abs(before-p.stamina-24*(1.2-.004*p.food))<1e-8,'One dodge at current satiety')
+  assert(Math.abs((before-p.stamina)*(.5+p.food/100)-24)<1e-8,'One dodge at current satiety')
   assert(p.inv > 0)
   frames(g, 180, {x: 1})
   assert(p.stamina > before)

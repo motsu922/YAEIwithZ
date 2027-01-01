@@ -50,25 +50,27 @@ function frames(g, n, input) {
 }
 test('campfire doubles normal and hungry recovery only inside the lit, unblocked ring',()=>{
   for(const food of [100,50,0]){
-    const base=11+.12*food
+    const base=17*(.5+food/100)
     const {g,p}=camp({fire:{x:0,z:1,r:.56},sections:[{}]})
     const recover=(distance,lit=true)=>{
       Object.assign(p,{x:0,z:g.fireplace.z-distance,stamina:10,food})
       g.fire=lit?30:0
       frames(g,60)
-      return Math.round(p.stamina-10)
+      return p.stamina-10
     }
-    assert.equal(recover(2),base,'the wall blocks warmth')
+    const normal=recover(2)
+    // Satiety falls by at most 0.58 during this second.
+    assert.ok(Math.abs(normal-base)<.1,'the wall blocks warmth')
     g.barriers[0].hp=0
-    assert.equal(recover(2),base*2)
-    assert.equal(recover(3.89),base*2)
-    assert.equal(recover(3.91),base)
-    assert.equal(recover(2,false),base)
+    assert.ok(Math.abs(recover(2)-normal*2)<1e-7)
+    assert.ok(Math.abs(recover(3.89)-normal*2)<1e-7)
+    assert.equal(recover(3.91),normal)
+    assert.equal(recover(2,false),normal)
     g.fire=30
     Object.assign(p,{stamina:90,rest:.55})
     frames(g,30)
     assert.equal(p.stamina,90,'no recovery during the cooldown')
-    frames(g,36)
+    frames(g,42)
     assert.equal(p.stamina,100)
   }
 })

@@ -15,19 +15,19 @@ function near(actual,expected){
 for(const [action,base] of [['dodge',24],['attack',11],['sprint',16]]){
  test(action+' costs progressively less from empty to full',()=>{
   let previous=Infinity
-  for(const food of [0,25,50,75,100]){
+  for(const food of [0,1,25,49.9,50,50.1,75,99,100]){
    const g=scene(food)
    if(action==='sprint')g.tick(dt,{sprint:true,x:1})
    else g.action(action)
    const spent=(100-g.p.stamina)/(action==='sprint'?dt:1)
    assert.ok(spent<previous)
-   near(spent,base*(1.2-.004*g.p.food))
+   near(base/spent,.5+g.p.food/100)
    previous=spent
   }
  })
  if(action!=='sprint')test(action+' checks the adjusted cost before committing',()=>{
-  for(const [food,factor] of [[0,1.2],[100,.8]]){
-   const cost=base*factor
+  for(const [food,efficiency] of [[0,.5],[50,1],[100,1.5]]){
+   const cost=base/efficiency
    const blocked=scene(food,cost-.01),ready=scene(food,cost+.01)
    blocked.action(action)
    ready.action(action)
@@ -47,7 +47,7 @@ test('satiety improves recovery continuously, doubled by a lit fire',()=>{
   warm.tick(dt)
   const rate=(away.p.stamina-10)/dt
   assert.ok(rate>previous)
-  near(rate,11+.12*away.p.food)
+  near(rate,17*(.5+away.p.food/100))
   near((warm.p.stamina-10)/dt,rate*2)
   previous=rate
  }
@@ -64,4 +64,18 @@ test('a freshly cooked meal can make a dodge affordable immediately',()=>{
  g.p.stamina=24
  g.action('dodge')
  assert.ok(g.p.roll>0&&g.p.stamina>0)
+})
+test('a full camper can dodge six times on the stamina budget of four standard dodges',()=>{
+ for(const [food,count] of [[0,2],[50,4],[100,6]]){
+  const g=scene(food,96)
+  for(let i=0;i<count;i++){
+   g.action('dodge')
+   assert.ok(g.p.roll>0)
+   // Hold satiety constant and exclude recovery time from this comparison.
+   g.p.roll=g.p.rollCd=0
+  }
+  near(g.p.stamina,0)
+  g.action('dodge')
+  assert.equal(g.p.roll,0)
+ }
 })

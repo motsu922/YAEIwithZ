@@ -89,6 +89,23 @@ test('axe assist ignores hidden, obstructed, dead, distant or explicitly aimed t
  }
 })
 for(const weapon of Object.keys(guns)){
+ test(weapon+' tracks the closest visible enemy even behind, then fires only at the new lock',()=>{
+  const {g,p,place,events}=field(weapon)
+  const far=place(0,4)
+  run(g,14)
+  assert.ok(p.onTarget&&p.focusId===far.id)
+  const close=place(0,-3.95)
+  run(g,1)
+  assert.equal(p.focusId,close.id)
+  assert.ok(!p.onTarget&&Math.abs(p.a)<=1.25*dt+1e-7)
+  run(g,180)
+  assert.ok(p.onTarget&&p.focusId===close.id)
+  assert.ok(!events.some(e=>e.type==='shot'))
+  g.noise=1
+  g.action('attack')
+  assert.ok(close.dead)
+  assert.equal(far.hp,far.max)
+ })
  test(weapon+' eases onto a visible target, waits for fire input and stops after a kill',()=>{
   const {g,p,place,events}=field(weapon)
   const e=place(4,0),ammo=guns[weapon].ammo,before=p[ammo]
@@ -164,7 +181,7 @@ test('no lock through cover, outside the frame, beyond weapon range or in darkne
  run(g,1)
  assert.equal(p.focusId,null)
 })
-test('shortest turn across the angle seam and a stable choice between nearby targets',()=>{
+test('shortest turn across the angle seam, with immediate handoff as distances cross',()=>{
  const {g,p,place}=field()
  p.a=Math.PI-.18
  const a=place(-.3,-6),b=place(1.5,-7)
@@ -172,13 +189,44 @@ test('shortest turn across the angle seam and a stable choice between nearby tar
  assert.equal(p.focusId,a.id)
  assert.ok(p.a>Math.PI-.18)
  b.z=p.z-5.8
- run(g,26)
+ run(g,1)
+ assert.equal(p.focusId,b.id)
+ assert.equal(p.onTarget,false)
+ b.z=p.z-6.1
+ run(g,1)
  assert.equal(p.focusId,a.id)
+ run(g,24)
  assert.ok(p.onTarget)
  a.dead=.001
  run(g,1)
  assert.equal(p.focusId,b.id)
  assert.equal(p.onTarget,false)
+})
+
+test('equal distances keep the current lock regardless of spawn order, even with a blocked closer target',()=>{
+ const {g,p,place}=field('pistol',[{x:-10,z:-10,r:.5}])
+ place(0,3)
+ const a=place(5,0),b=place(-4,0)
+ run(g,14)
+ assert.equal(p.focusId,b.id)
+ b.x=p.x-5
+ run(g,2)
+ assert.equal(p.focusId,b.id)
+ run(g,1,{onScreen:e=>e!==b})
+ assert.equal(p.focusId,a.id)
+ run(g,2)
+ assert.equal(p.focusId,a.id)
+})
+
+test('trigger assist respects the lock even when a more distant walker is exactly under the muzzle',()=>{
+ const {g,p,place,events}=field()
+ const far=place(0,10),near=place(.7,8)
+ run(g,12)
+ assert.equal(p.focusId,near.id)
+ g.action('attack')
+ assert.ok(near.dead)
+ assert.equal(far.hp,far.max)
+ assert.ok(events.find(e=>e.type==='shot').a>0)
 })
 
 test('one shotgun shell covers 30 degrees, retains the central cluster and respects cover',()=>{

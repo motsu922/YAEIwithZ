@@ -95,11 +95,32 @@ async function main(){
   await shot('manual')
   const restored=await lock()
   assert.equal(restored.ammo,axe.ammo)
+  // Keep the old target in plain sight and bring a slightly closer threat
+  // in from the opposite side. The lock should switch before the muzzle turns.
+  const closer=await page.evaluate(()=>{
+   window.farWalker=walker
+   window.walker=live.spawn('walker',live.p.x-1.8,live.p.z+2.35)
+   walker.pace=0
+   return ZGame.dist(live.p,walker)<ZGame.dist(live.p,farWalker)
+  })
+  assert(closer)
+  await advance()
+  const changing=await read()
+  assert(changing.focused&&changing.visible&&!changing.locked&&changing.error>.5,
+   'Closer off-axis walker should take over the reticle: '+JSON.stringify(changing))
+  const nearest=await lock()
+  assert.equal(nearest.ammo,axe.ammo,'Switching targets must not fire')
+  assert(await page.evaluate(()=>{
+   const mark=field.getObjectByName('steady-aim').position
+   return Math.hypot(mark.x-walker.x,mark.z-walker.z)<.01&&!farWalker.dead&&farWalker.hp===farWalker.max
+  }),'The reticle must move to the nearer walker while both are alive')
+  await shot('nearest')
   if(wk)await page.locator('[data-act=attack]').tap()
   else await page.keyboard.press('KeyJ')
   await advance()
   const fired=await read()
   assert(fired.dead&&fired.ammo===axe.ammo-1,'Fire input must hit the focused walker once')
+  assert(await page.evaluate(()=>!farWalker.dead&&farWalker.hp===farWalker.max),'Only the nearer walker should be hit')
   await shot('hit')
   await page.evaluate(()=>{
    Object.assign(live.p,{x:0,z:3.1,a:Math.PI})
@@ -147,7 +168,7 @@ async function main(){
   await advance()
   assert.deepEqual(await edges(),[])
   assert.deepEqual(errors,[])
-  console.log(wk?'WebKit':'Edge','OK: gradual aim, movement, manual override, deliberate shot, cover and visibility',
+  console.log(wk?'WebKit':'Edge','OK: gradual aim, movement, manual override, nearest retarget, deliberate shot, cover and visibility',
    [early,turn,aimed].map(s=>Math.round(s.error*180/Math.PI)))
  }finally{await browser.close()}
 }

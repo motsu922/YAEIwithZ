@@ -9,6 +9,8 @@ const url=new URL(process.argv[2]),size=process.argv.includes('--two')?2:4
 assert.equal(url.origin,'http://127.0.0.1:'+url.port)
 const privateCode='1'.repeat(32)
 const rtc=process.argv.includes('--rtc')
+const background=process.argv.includes('--background')
+assert(!background||rtc,'Background test needs a local RTC server')
 const dropin=process.argv.includes('--dropin')
 assert(!dropin||rtc,'Drop-in requires --rtc and a fresh demo-yaei-z emulator')
 const app='https://firestore.googleapis.com/v1/projects/yaei-wild-camp-922/databases/(default)/documents'
@@ -41,7 +43,7 @@ async function setupRTC(page){
   }else if(/^\/zTeamScores\/[a-f0-9]{32}$/.test(path)){
    assert.equal(method,'GET')
   }else{
-   assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit')
+   assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit'||path===':batchGet')
    assert.equal(headers.Authorization,'Bearer '+identity.token)
   }
   requests++
@@ -149,7 +151,7 @@ async function main(){
   const context=await createContext()
   async function open(slot,href=url.href){
    // Opt-in preferences and previous solo runs must never leak between devices.
-   const ctx=dropin&&slot?await createContext():context
+   const ctx=(dropin||background)&&slot?await createContext():context
    const page=await ctx.newPage()
    if(rtc)traffic.push(await setupRTC(page))
    pages.push(page)
@@ -324,7 +326,41 @@ async function main(){
   const guest=await open(1,invitation)
   await guest.waitForSelector('#squadJoin')
   assert.deepEqual(await guest.evaluate(()=>opens),[],'Opening a link must not auto-connect')
-  await guest.tap('#squadJoin')
+  if(background){
+   stage='permission rejection is not a full room'
+   await guest.evaluate(()=>{
+    const normal=window.fetch
+    window.fetch=(url,opts)=>url.endsWith(':commit')?Promise.resolve(new Response('{}',{status:403})):normal(url,opts)
+    window.resumeRequests=()=>window.fetch=normal
+   })
+   await guest.tap('#squadJoin')
+   await guest.waitForSelector('#squadRetry')
+   assert.match(await guest.innerText('#squadError'),/通信状況/)
+   assert.doesNotMatch(await guest.innerText('#squadError'),/満員/)
+   await guest.evaluate(()=>resumeRequests())
+   stage='invite during a suspended browser switch'
+   // Edge can keep WebRTC timers running even in a hidden tab. Suspend
+   // just the lobby poll, then exercise the real foreground wake-up path.
+   await host.evaluate(()=>{
+    const original=window.setTimeout
+    window.setTimeout=(fn,ms,...args)=>original(fn,ms===1600?90000:ms,...args)
+    window.resumeLobby=()=>{
+     window.setTimeout=original
+     document.dispatchEvent(new Event('visibilitychange'))
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+   })
+   await guest.waitForTimeout(2200)
+   try{
+    await guest.tap('#squadRetry')
+    await guest.waitForFunction(()=>document.querySelector('#squadMessage').textContent.includes('ホストの応答待ち'),null,{timeout:11000})
+    await shot(guest,'wait')
+    await guest.waitForTimeout(23500)
+    assert(await guest.isHidden('#squadError'))
+   }finally{
+    await host.evaluate(()=>resumeLobby())
+   }
+  }else await guest.tap('#squadJoin')
   await host.waitForSelector('#squadStart:enabled')
   assert(await guest.isHidden('#squadStart'))
   await shot(host,'invite')
@@ -351,6 +387,11 @@ async function main(){
   assert(await guest.innerText('#squadError'))
   await guest.tap('#squadCancel')
   for(const p of pages)await p.waitForSelector('body[data-mode=intro] #squadOpen')
+  if(background){
+   assert.deepEqual(errors,[])
+   console.log('OK: permission error → retry, 28s host suspension, guest wait notice, resume, same-machine private play')
+   return
+  }
   stage='public room'
   for(let id=0;id<size;id++){
    const p=pages[id]||await open(id)

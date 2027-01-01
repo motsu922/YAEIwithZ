@@ -25,6 +25,16 @@ async function commit(uid,...writes){
 async function rules(){
  const h=random(),a=random(),b=random(),id=random(),publicId=random(),replacement=random()
  const room='/zRooms/'+id,seat=room+'/seats/',offer=room+'/offers/',queue='/zMatch/queue'
+ const status=async(uid,flag)=>{
+  const key=root+room+'/status/'+flag
+  const r=await fetch(test+':batchGet',{method:'POST',headers:headers(uid),body:JSON.stringify({documents:[key]})})
+  if(r.status===403)return false
+  const rows=await r.json()
+  if(rows[0]?.error?.code===403)return false
+  assert.equal(r.status,200,JSON.stringify(rows))
+  assert.equal(rows[0]?.missing,key,JSON.stringify(rows))
+  return true
+ }
  const roomOp=(code,open)=>write('/zRooms/'+code,{uid:str(h),public:{booleanValue:open}},true)
  const publicOps=code=>[roomOp(code,true),write(queue,{id:str(code)})]
  const ticket=random(),sdp=str('v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n')
@@ -34,7 +44,13 @@ async function rules(){
  assert(!await commit('',roomOp(id,false)))
  assert(!await commit(a,roomOp(id,false)))
  assert(!await commit(h,roomOp(id,false),write(queue,{id:str(id)})))
+ assert(await status(a,'expired'))
  assert(await commit(h,roomOp(id,false)))
+ assert(await status(h,'duplicate'))
+ for(const flag of ['expired','full','duplicate','busy','invalid'])assert(!await status(a,flag))
+ assert(!await status('','duplicate'))
+ assert(!await commit(h,write(room+'/status/full',{uid:str(h)})))
+ assert.equal((await read(a,room+'/status?pageSize=1')).status,403)
  assert.equal((await read(a,room)).status,403)
  assert.equal((await read(a,'/zRooms?pageSize=1')).status,403)
  assert(!await commit(h,write(queue,{id:str(id)})))
@@ -44,9 +60,16 @@ async function rules(){
  assert(!await join(h,1))
  assert(!await join(a,4))
  assert(await join(a,1))
+ assert(await status(a,'duplicate'))
+ assert(!await status(b,'duplicate'))
  assert(!await join(a,2),'one seat per identity')
  assert(!await join(b,1))
  assert(await join(b,2))
+ const c=random(),visitor=random()
+ assert(await join(c,3))
+ assert(await status(visitor,'busy'))
+ assert(!await status(visitor,'full'),'unanswered offers do not count as connected players')
+ assert(await commit(c,del(offer+3),del(seat+3)))
  for(const uid of ['',h,a,b])assert.equal((await read(uid,seat+1)).status,403)
  for(const uid of ['',b])assert.equal((await read(uid,offer+1)).status,403)
  assert.equal((await read(a,offer+1)).status,200)
@@ -74,6 +97,9 @@ async function rules(){
  assert(!await commit(b,...lock(id)))
  assert(await commit(h,...lock(id)))
  assert(!await commit(h,roomOp(id,false)))
+ assert(await status(a,'expired'))
+ assert(!await status(a,'full'))
+ assert(!await status(a,'duplicate'))
  assert(!await join(a,3))
  assert(await commit(h,...publicOps(publicId)))
  const publish=code=>write('/zDropins/'+code,{},true)
@@ -150,6 +176,10 @@ async function browser(){
     const reply=await local(url,method,headers,body)
     return new Response(reply.body,{status:reply.status})
    }
+   // Reuse one identity to cover a link opened by the host and a
+   // reservation that belongs to an existing participant.
+   window.repeatIdentity=i=>credentials.unshift(originals[i])
+   const originals=credentials.slice()
    window.createZScores=()=>({newId:()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join(''),session:async()=>credentials.shift()})
    window.remaining=()=>credentials.length
    window.net=Function(source+';return ZCoopNet')()
@@ -169,12 +199,20 @@ async function browser(){
   const [slot,id]=await page.evaluate(()=>begin('private'))
   assert.equal(slot,0)
   assert.equal(await discover(),null)
+  await page.evaluate(()=>repeatIdentity(0))
+  await assert.rejects(page.evaluate(id=>begin('join',id),id),/duplicate/)
+  await page.evaluate(()=>repeatIdentity(0))
+  await assert.rejects(page.evaluate(id=>begin('join',id),random()),/expired/)
   const joined=await page.evaluate(id=>Promise.all([1,2,3].map(()=>begin('join',id))),id)
   assert.deepEqual(joined.map(x=>x[0]).sort(),[1,2,3])
   await page.waitForFunction(()=>[0,1,2,3].every(i=>members[i]?.length===4))
+  await page.evaluate(()=>repeatIdentity(1))
+  await assert.rejects(page.evaluate(id=>begin('join',id),id),/duplicate/)
   await assert.rejects(page.evaluate(id=>begin('join',id),id),/full/)
   await page.evaluate(()=>links[0].lock())
   await page.waitForTimeout(2000)
+  await page.evaluate(()=>repeatIdentity(0))
+  await assert.rejects(page.evaluate(id=>begin('join',id),id),/expired/)
   const before=requests
   await page.evaluate(()=>{
    for(const i of [1,2,3]){
@@ -197,7 +235,7 @@ async function browser(){
   assert.equal(await discover(),null)
   await page.evaluate(()=>{links.forEach(link=>link.close());resetRoom()})
   await page.waitForTimeout(250)
-  console.log('OK: real WebRTC, private four-player lobby, fifth rejected, bidirectional packets, no Firestore game ticks, simultaneous public matching')
+  console.log('OK: real WebRTC, duplicate, missing and closed invites distinct from full lobby, fourth accepted and fifth rejected, bidirectional packets, no Firestore game ticks, simultaneous public matching')
   const [host,code]=await page.evaluate(()=>begin('dropin'))
   assert.equal(host,0)
   assert.equal(await discover(),code)

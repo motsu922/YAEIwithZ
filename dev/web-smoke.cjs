@@ -19,7 +19,11 @@ async function smoke() {
       locale: 'ja-JP', isMobile: touch, hasTouch: touch, serviceWorkers: 'block',
       viewport: touch ? {width: 390, height: 844} : {width: 1280, height: 720}
     })
-    await page.context().route('**/*', r => ['GET','HEAD'].includes(r.request().method()) ? r.continue() : r.abort())
+    await page.context().route('**/*', r => {
+      if(r.request().url().endsWith('/documents:runQuery')&&r.request().postDataJSON().structuredQuery?.from[0]?.collectionId==='zDropins')
+        return r.fulfill({json:[],headers:{'Access-Control-Allow-Origin':'*'}})
+      return ['GET','HEAD'].includes(r.request().method()) ? r.continue() : r.abort()
+    })
     const click = q => touch ? page.tap(q) : page.click(q)
     page.on('pageerror', e => errors.add(e.message))
     page.on('console', m => {

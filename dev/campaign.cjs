@@ -46,8 +46,9 @@ async function main(){
    }
    if(dest.hostname===firestore){
     if(method==='POST'&&dest.pathname===base+':runQuery'){
-     lists++
      const {structuredQuery:q}=req.postDataJSON()
+     if(q.from[0].collectionId==='zDropins')return mock([])
+     lists++
      if(remote&&lists===1&&!auth&&q.from[0].collectionId==='zScores')
       return route.continue()
      if(q.from[0].collectionId!=='zScores')errors.push('Unexpected collection')

@@ -1,0 +1,148 @@
+'use strict'
+const {test}=require('node:test'),assert=require('node:assert/strict')
+const {start,DAY,dist}=require('../simulation.js')
+function field(n=2,trees=[]){
+ const events=[],g=start(trees,502,e=>events.push(e))
+ g.joinSquad([0,1,2,3].slice(0,n))
+ g.squad.forEach((m,i)=>Object.assign(m,{x:0,z:6+1.5*i,a:0}))
+ const time=(count,keys={})=>{for(let i=0;i<count;i++)g.tick(1/60,{},keys)}
+ return {g,events,time,team:g.squad}
+}
+test('only two through four distinct members, one clock, individual supplies and a searchable vaccine',()=>{
+ for(const invalid of [[0],[0,0],[0,4],[0,1,2,3,4]])assert.throws(()=>start().joinSquad(invalid))
+ const {g,time,team:[a,b,c,d]}=field(4)
+ assert.ok(g.items.some(i=>i.kind==='cache'&&i.vaccine))
+ assert.ok(g.give(b.slot,'wood'))
+ assert.equal(a.wood,0);assert.equal(b.wood,2)
+ assert.equal(g.give(b.slot,'wood'),false)
+ assert.equal(g.give(c.slot,'kit'),false)
+ assert.equal(g.give(b.slot,'hp'),false)
+ assert.equal(g.give(a.slot,'meal'),false)
+ g.select(d);g.action('lantern');g.select(a)
+ time(60,{1:{x:1},2:{x:-1}})
+ assert(Math.abs(g.t-1)<1e-7&&Math.abs(g.fire-53)<1e-6)
+ assert.ok(b.x>3&&c.x<-3&&a.x===0&&a.oil>d.oil)
+ assert.ok(g.items.length>0)
+})
+test('a shot wounds only the first teammate in its path and never awards a kill',()=>{
+ for(const gun of ['pistol','shotgun','rifle']){
+  const {g,team:[a,b,c],events}=field(3)
+  Object.assign(a,{arsenal:['axe',gun],shells:2,rounds:2})
+  g.action('swap',gun)
+  b.vaccine=1
+  assert.ok(g.risk(0))
+  g.action('attack',0)
+  assert.equal(b.hp,0);assert.equal(b.down,1);assert.equal(b.vaccine,1)
+  assert.equal(a.hp,100);assert.equal(c.hp,100)
+  assert.equal(g.kills,0)
+  assert.equal(events.filter(e=>e.type==='friendly').length,1)
+ }
+})
+test('cover, range, nearer enemies, axes and the direction of fire matter',()=>{
+ for(const cause of ['tree','infected','range','behind','axe']){
+  const {g,team:[a,b]}=field(2,cause==='tree'?[{x:0,z:6.75,r:.2}]:[])
+  if(cause==='range')b.z=25
+  if(cause==='behind')b.z=4
+  if(cause==='infected')g.spawn('walker',0,6.8)
+  if(cause!=='axe')g.action('swap','pistol')
+  assert.equal(g.risk(0),false,cause)
+  g.action('attack',0)
+  assert.equal(b.hp,100,cause)
+ }
+})
+test('a vaccine is spent only on completed rescue, not on a tap, interruption, or duplicate help',()=>{
+ const {g,time,team:[a,b,c]}=field(3)
+ g.action('swap');g.action('attack',0)
+ assert.equal(g.revive(1),false)
+ a.vaccine=c.vaccine=1
+ time(24)
+ assert.ok(g.revive(1))
+ g.select(c);assert.equal(g.revive(1),false)
+ g.select(a);time(18)
+ assert.ok(b.rescue>0)
+ time(1,{0:{x:1}})
+ assert.equal(a.vaccine,1);assert.equal(b.rescue,0)
+ assert.ok(g.revive(1));time(179)
+ assert.equal(b.hp,0);assert.equal(a.vaccine,1)
+ time(1)
+ assert.equal(a.vaccine,0);assert.equal(c.vaccine,1)
+ assert.equal(b.hp,35);assert.equal(b.down,0)
+ assert.ok(b.inv>0)
+ time(150)
+ assert.ok(!b.feral)
+})
+test('a bitten teammate turns once, survives a grenade and can be revived where subdued',()=>{
+ const {g,time,team:[a,b]}=field()
+ const attacker=g.spawn('walker',0,8.4)
+ time(60)
+ assert.equal(b.hp,0);assert.ok(b.turn>5)
+ g.enemies=g.enemies.filter(e=>e!==attacker)
+ a.z=3;a.vaccine=1
+ time(350)
+ const mutant=g.enemies.find(e=>e.feralSlot===1)
+ assert.ok(mutant&&mutant.hp>180&&mutant.pace>3)
+ assert.equal(b.feral,1)
+ const before=dist(a,mutant)
+ time(44)
+ assert.ok(dist(a,mutant)<before)
+ assert.ok(dist(b,mutant)<.01)
+ a.z=mutant.z-1.6
+ assert.equal(g.revive(1),false)
+ g.action('grenade');assert.ok(mutant.hp>0)
+ g.action('swap');g.action('attack',0)
+ time(1)
+ assert.equal(b.feral,0);assert.equal(b.down,1);assert.equal(b.turn,0)
+ assert.equal(g.enemies.filter(e=>e.feralSlot!=null).length,0)
+ a.z=b.z-1.65
+ g.enemies=[]
+ time(28)
+ assert.ok(g.revive(1))
+ time(180)
+ assert.equal(b.hp,35);assert.equal(a.vaccine,0)
+})
+test('day two drop-ins start fresh without copying the host’s weapons or supplies',()=>{
+ const prior=start()
+ prior.result='win'
+ Object.assign(prior.p,{wood:9,meal:3,vaccine:1,rounds:5,flashbang:2,grenade:3,weapon:'rifle',gun:true,arsenal:['axe','pistol','rifle']})
+ const g=start([],822,()=>{},null,undefined,prior)
+ g.t=33
+ g.joinSquad([0,1],true)
+ assert.equal(g.day,2)
+ assert.equal(g.p.wood,9)
+ assert.equal(g.p.weapon,'rifle')
+ assert.equal(g.p.grenade,3)
+ const fresh=start().p
+ for(const m of [g.squad[1],g.addMember(3)])for(const key of ['wood','meal','vaccine','rounds','flashbang','grenade','weapon','gun','arsenal'])
+  assert.deepEqual(m[key],fresh[key])
+})
+test('team light follows each active lantern, fading to zero at 6m, without changing solo range',()=>{
+ const {g,team:[a,b]}=field()
+ g.night=1
+ b.x=10;b.z=6
+ const point={x:10,z:11}
+ assert.equal(g.sight(point),0)
+ b.lantern=true
+ assert.equal(g.sight(point),2/3)
+ assert.equal(g.sight({x:10,z:12}),0)
+ b.hp=0
+ assert.equal(g.sight(point),0)
+ a.lantern=true
+ assert.equal(g.sight({x:0,z:16}),0)
+ const solo=start()
+ Object.assign(solo.p,{x:0,z:6,lantern:true})
+ solo.night=1
+ assert.equal(solo.sight({x:0,z:16}),1)
+})
+test('only mobile campers must assemble at a lit fire after dawn. A wipe ends the run immediately',()=>{
+ const {g,time,team:[a,b,c]}=field(3)
+ g.t=DAY;g.fire=0
+ Object.assign(a,{x:.3,z:3.1})
+ Object.assign(c,{hp:0,down:1})
+ time(1);assert.equal(g.result,'')
+ g.fire=20;time(1);assert.equal(g.result,'')
+ Object.assign(b,{x:-.9,z:4.1})
+ time(1);assert.equal(g.result,'win')
+ const empty=field()
+ empty.team.forEach(m=>m.hp=0)
+ empty.time(1);assert.equal(empty.g.result,'lose')
+})

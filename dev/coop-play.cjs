@@ -1,0 +1,468 @@
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin]
+// Default transport is BroadcastChannel. --rtc uses real data channels,
+// anonymous emulator identities and local Firestore rules on port 18533.
+// All public network requests are blocked in both modes.
+'use strict'
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict'),path=require('node:path')
+const url=new URL(process.argv[2]),size=process.argv.includes('--two')?2:4
+assert.equal(url.origin,'http://127.0.0.1:'+url.port)
+const privateCode='1'.repeat(32)
+const rtc=process.argv.includes('--rtc')
+const dropin=process.argv.includes('--dropin')
+assert(!dropin||rtc,'Drop-in requires --rtc and a fresh demo-yaei-z emulator')
+const app='https://firestore.googleapis.com/v1/projects/yaei-wild-camp-922/databases/(default)/documents'
+const emulator='http://127.0.0.1:18533/v1/projects/demo-yaei-z/databases/(default)/documents'
+function fakeSession(){
+ const uid=crypto.randomUUID().replaceAll('-','')
+ const part=json=>Buffer.from(JSON.stringify(json)).toString('base64url')
+ const claims={sub:uid,user_id:uid,aud:'demo-yaei-z',iss:'https://securetoken.google.com/demo-yaei-z',
+  iat:1,exp:3000000000,firebase:{sign_in_provider:'anonymous'}}
+ return {uid,token:part({alg:'none',typ:'JWT'})+'.'+part(claims)+'.'}
+}
+
+function localConnection(){
+ const open=ZCoopNet.open,factory=createZScores
+ ZCoopNet.open=options=>{window.opens.push(options.mode);return open(options)}
+ window.createZScores=()=>({...factory(),session:async()=>window.fakeSession})
+}
+
+async function setupRTC(page){
+ const identity=fakeSession()
+ let requests=0
+ await page.exposeFunction('localSignal',async(url,method,headers,body)=>{
+  assert(url.startsWith(app))
+  const path=url.slice(app.length)
+  if(path===':runQuery'){
+   assert.equal(method,'POST')
+   const {from}=JSON.parse(body).structuredQuery
+   assert.equal(from.length,1)
+   assert(['zDropins','zTeamScores'].includes(from[0].collectionId))
+  }else if(/^\/zTeamScores\/[a-f0-9]{32}$/.test(path)){
+   assert.equal(method,'GET')
+  }else{
+   assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit')
+   assert.equal(headers.Authorization,'Bearer '+identity.token)
+  }
+  requests++
+  const r=await fetch(emulator+path,{method,headers,redirect:'error',
+   body:body?.replaceAll('yaei-wild-camp-922','demo-yaei-z')})
+  return {status:r.status,body:await r.text()}
+ })
+ await page.addInitScript(({app,identity})=>{
+  window.fakeSession=identity
+  const RTC=window.RTCPeerConnection,original=window.fetch
+  window.RTCPeerConnection=class extends RTC{
+   constructor(){super({iceServers:[]});window.rtcCount++}
+  }
+  window.rtcCount=0
+  window.fetch=async(url,options)=>{
+   if(typeof url!=='string'||!url.startsWith(app))return original(url,options)
+   const {method,headers,body}=options
+   const r=await window.localSignal(url,method,headers,body)
+   return new Response(r.body,{status:r.status})
+  }
+ },{app,identity})
+ return ()=>requests
+}
+
+function mockConnection(){
+ ZCoopNet.open=async({mode,code,signal,onPeers,onMessage,onClose})=>{
+  const slot=window.testSeat
+  window.opens.push(mode)
+  if(mode==='join'&&code!=='1'.repeat(32))throw Error('expired')
+  code=(mode==='public'?'2':'1').repeat(32)
+  const channel=new BroadcastChannel('Z-test-'+code),peers=new Set([0])
+  let closed=false,locked=false,ready
+  const joined=new Promise(resolve=>{ready=resolve})
+  const write=packet=>channel.postMessage(JSON.stringify({...packet,from:slot}))
+  function announce(){
+   const ids=[...peers].sort()
+   write({ids})
+   onPeers(ids)
+  }
+  function close(reason){
+   if(closed)return
+   closed=true
+   if(!reason)write({exit:true})
+   channel.close()
+   if(reason)onClose(reason)
+  }
+  channel.onmessage=e=>{
+   const msg=JSON.parse(e.data)
+   if(closed)return
+   if(msg.exit){
+    if(slot===0){peers.delete(msg.from);announce()}
+    else if(!msg.from)close('disconnected')
+   }else if(msg.join&&slot===0&&!locked){
+    peers.add(msg.from);announce()
+   }else if(msg.ids&&msg.ids.includes(slot)){
+    ready();setTimeout(()=>{if(!closed)onPeers(msg.ids)},0)
+   }else if(msg.to===slot){
+    onMessage(msg.from,msg.data)
+   }
+  }
+  signal?.addEventListener('abort',()=>close(),{once:true})
+  if(slot){write({join:true});await joined}
+  else setTimeout(()=>{if(!closed)announce()},0)
+  return {slot,code,lock(){locked=true},close:()=>close(),send(to,data){
+   if(closed||to===slot||!!to&&!!slot)return false
+   write({to,data})
+   return true
+  }}
+ }
+}
+async function main(){
+ const browser=await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader',
+  '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']})
+ const errors=[],pages=[],traffic=[]
+ let stage=''
+ const shot=(page,id)=>page.screenshot({path:path.join(__dirname,'phone-coop-'+id+'.jpg'),quality:90})
+ try{
+  async function localOnly(route){
+   const request=route.request(),dest=new URL(request.url())
+   if(dest.origin!==url.origin||request.method()!=='GET'||!dest.pathname.startsWith(url.pathname)){
+    errors.push('Unexpected '+request.method()+' to '+dest.host)
+    return route.abort()
+   }
+   if(dest.pathname.endsWith('/team-rank.js')){
+    if(rtc){
+     const response=await route.fetch()
+     return route.fulfill({response,body:await response.text()+'\n;const finishTeam=ZTeamRank.finish;ZTeamRank.finish=(row,host)=>{window.teamResult={row,host};finishTeam(row,host)}'})
+    }
+    return route.fulfill({contentType:'text/javascript',body:'const ZTeamRank={init(){},finish(row,host){window.teamResult={row,host}}}'})
+   }
+   if(dest.pathname.endsWith('/coop-net.js')){
+    const response=await route.fetch()
+    const setup=rtc?localConnection:mockConnection
+    return route.fulfill({response,body:await response.text()+'\n;('+setup.toString()+')()\n'})
+   }
+   return route.continue()
+  }
+  async function createContext(){
+   const ctx=await browser.newContext({hasTouch:true,isMobile:true,locale:'ja-JP',serviceWorkers:'block',viewport:{width:390,height:844}})
+   ctx.setDefaultTimeout(rtc?40000:20000)
+   await ctx.route('**/*',localOnly)
+   await ctx.addInitScript(require('./returning-player.cjs'))
+   return ctx
+  }
+  const context=await createContext()
+  async function open(slot,href=url.href){
+   // Opt-in preferences and previous solo runs must never leak between devices.
+   const ctx=dropin&&slot?await createContext():context
+   const page=await ctx.newPage()
+   if(rtc)traffic.push(await setupRTC(page))
+   pages.push(page)
+   page.on('pageerror',err=>errors.push('Seat '+slot+' '+err.message))
+   await page.addInitScript(id=>{
+    window.testSeat=id;window.opens=[];window.endCount=0;window.rankCalls=0
+    // Exercise the copy fallback without touching a system clipboard.
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('No clipboard')}}})
+   },slot)
+   await page.goto(href,{timeout:60000})
+   await page.waitForSelector('#squadOpen',{state:'attached',timeout:50000})
+   await page.evaluate(()=>{
+    const begin=ZGame.start,end=ZSquadUI.finish,rank=ZRank.finish
+    ZGame.start=(...args)=>window.live=begin(...args)
+    ZSquadUI.finish=(...args)=>{window.endCount++;return end(...args)}
+    ZRank.finish=(...args)=>{window.rankCalls++;return rank(...args)}
+   })
+   return page
+  }
+  async function verifyResult(host,guest){
+   if(!rtc)return
+   stage='real team score and read-only guest'
+   await host.waitForFunction(()=>JSON.parse(localStorage.getItem('yaeiwithz.v1.team.'+teamResult.row.id))?.pending===false)
+   for(const p of [host,guest]){
+    await p.tap('#squadRanking')
+    await p.waitForFunction(()=>document.querySelector('#teamList').textContent.includes('Z-'+teamResult.row.id.slice(0,6).toUpperCase()))
+    assert.equal(await p.isVisible('#teamEditor'),p===host)
+    await p.tap('#teamClose')
+   }
+  }
+  async function start(host,n){
+   await Promise.all(pages.map(p=>p.waitForFunction(count=>document.querySelectorAll('#squadRoster .occupied').length===count,n)))
+   await host.tap('#squadStart:enabled')
+   await inGame(n)
+  }
+  async function inGame(n){
+   await Promise.all(pages.slice(0,n).map((p,id)=>p.waitForFunction(([id,n])=>
+    document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
+    document.querySelector('#squadStrip .own')?.textContent===String(id+1),[id,n])))
+  }
+  const member=(id,predicate)=>Promise.all(pages.map(p=>p.waitForFunction(([id,check])=>{
+   const m=live.squad.find(m=>m.slot===id)
+   if(!m)return false
+   if(check==='lit')return m.lantern&&m.oil>0
+   if(check==='move')return m.z>4.5
+   if(check==='swing')return m.swing>0
+  },[id,predicate])))
+  if(dropin){
+   stage='default solo'
+   const host=await open(0),guest=await open(1),third=size>2?await open(2):null
+   for(const page of pages){
+    assert.equal(await page.getAttribute('#squadAllow','aria-pressed'),'false')
+    assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
+   }
+   async function leaveSolo(page){
+    await page.waitForFunction(()=>document.body.dataset.mode==='play'&&window.live?.t>0&&!live.squad)
+    assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
+    await page.tap('#pause')
+    await page.tap('#back')
+    await page.waitForSelector('body[data-mode=intro] #start:enabled')
+   }
+   await guest.tap('#start')
+   await leaveSolo(guest)
+   stage='host opt-in'
+   await host.tap('#squadAllow')
+   assert.equal(await host.getAttribute('#squadAllow','aria-pressed'),'true')
+   await host.tap('#start')
+   await host.waitForSelector('#squadOffer')
+   assert.deepEqual(await host.evaluate(()=>[opens,rtcCount]),[[],0])
+   await shot(host,'dropin-consent')
+   await host.tap('#squadSolo')
+   await host.waitForSelector('body[data-mode=play] #squadDrop[data-state=open]')
+   assert.deepEqual(await host.evaluate(()=>opens),['dropin'])
+   // Leave time, fire and pickups under the real tick. Isolate unexpected
+   // bites while other devices are still loading and answering the offer.
+   const log=await host.evaluate(()=>{
+    const tick=live.tick
+    live.tick=(...args)=>{live.enemies.length=0;return tick(...args)}
+    const item=live.items.find(i=>i.kind==='log')
+    Object.assign(live.p,{x:item.x,z:item.z,y:item.y})
+    live.fire=26
+    return {id:item.id,wood:live.p.wood}
+   })
+   await host.waitForFunction(id=>live.near?.id===id,log.id)
+   await host.tap('#interact')
+   await host.waitForFunction(log=>live.p.wood===log.wood+1&&!live.items.some(i=>i.id===log.id)&&!live.p.work,log)
+   await host.evaluate(()=>Object.assign(live.p,{x:.3,z:3.1,y:0}))
+   stage='decline a live game'
+   await guest.tap('#start')
+   await guest.waitForSelector('#squadDropJoin')
+   assert.deepEqual(await guest.evaluate(()=>[opens,rtcCount]),[[],0])
+   await shot(guest,'dropin-offer')
+   await guest.tap('#squadSolo')
+   await leaveSolo(guest)
+   assert(await host.evaluate(()=>!live.squad||live.squad.length===1))
+   stage='join a running solo game'
+   const snapshot=()=>host.evaluate(()=>({t:live.t,fire:live.fire,wood:live.p.wood}))
+   async function joinRunning(page,n){
+    const before=await snapshot()
+    await page.tap('#start')
+    await page.waitForSelector('#squadDropJoin')
+    assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
+    await page.tap('#squadDropJoin')
+    await inGame(n)
+    await Promise.all(pages.slice(0,n).map(p=>p.waitForFunction(({before,log})=>
+     live.t>before.t&&Math.abs(live.fire-Math.max(0,before.fire+before.t-live.t))<.05&&
+     live.squad[0].wood===before.wood&&!live.items.some(i=>i.id===log.id),{before,log})))
+    assert(await page.evaluate(()=>rtcCount>0))
+   }
+   await joinRunning(guest,2)
+   stage='shared fire'
+   await host.waitForFunction(()=>live.near===live.fireplace)
+   const before=await snapshot()
+   await host.tap('#interact')
+   await Promise.all([host,guest].map(p=>p.waitForFunction(before=>
+    live.fire>before.fire+20&&live.squad[0].wood===before.wood-1,before)))
+   await shot(guest,'dropin-joined')
+   if(third){
+    stage='third late arrival'
+    await joinRunning(third,3)
+    await shot(third,'dropin-third')
+   }
+   stage='close recruitment without kicking players'
+   await host.tap('#squadLeave')
+   await host.tap('#squadLock')
+   await inGame(pages.length)
+   stage='movement after drop-in'
+   const z=await host.evaluate(()=>live.squad[1].z)
+   await guest.keyboard.down('s')
+   try{
+    await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z>z+.4,z)))
+   }finally{await guest.keyboard.up('s')}
+   stage='drop-in rescue without solo score'
+   await host.evaluate(()=>{
+    live.fire=40;live.enemies.length=0;live.t=ZGame.DAY-.15
+    const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1]]
+    for(const m of live.squad)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
+   })
+   await Promise.all(pages.map(p=>p.waitForSelector('#squadHome')))
+   for(const p of pages){
+    assert.equal(await p.innerText('#squadTitle'),'生還')
+    assert.deepEqual(await p.evaluate(()=>[endCount,rankCalls,localStorage.getItem('yaeiwithz.v2.best')]),[1,0,null])
+   }
+   const results=await Promise.all(pages.map(p=>p.evaluate(()=>teamResult)))
+   assert.equal(results.filter(r=>r.host).length,1)
+   assert.ok(results.every(({row})=>row.id===results[0].row.id&&row.size===pages.length&&row.cleared===1&&row.score>=4300))
+   await verifyResult(host,guest)
+   for(const p of pages.slice().reverse())await p.tap('#squadHome')
+   assert(traffic.every(count=>count()>0))
+   assert.deepEqual(errors,[])
+   console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(pages.length-1)+', clock, loot, fire, movement, shared rescue and no solo ranking')
+   return
+  }
+  stage='private invitation'
+  const host=await open(0)
+  await host.tap('#squadOpen')
+  for(const id of ['#squadNotice','#squadDropNotice']){
+   const text=await host.textContent(id)
+   assert.match(text,/P2P/)
+   assert.match(text,/IP/)
+   assert.doesNotMatch(text,/Firebase/i)
+  }
+  assert.deepEqual(await host.evaluate(()=>opens),[])
+  await shot(host,'consent')
+  await host.tap('#squadHost')
+  await host.tap('#squadCopy')
+  assert(await host.isDisabled('#squadStart'))
+  const invitation=await host.inputValue('#squadLink')
+  const code=new URL(invitation).hash.slice(7)
+  assert.match(code,/^[0-9a-f]{32}$/)
+  assert.equal(invitation,url.href+'#squad='+(rtc?code:privateCode))
+  const guest=await open(1,invitation)
+  await guest.waitForSelector('#squadJoin')
+  assert.deepEqual(await guest.evaluate(()=>opens),[],'Opening a link must not auto-connect')
+  await guest.tap('#squadJoin')
+  await host.waitForSelector('#squadStart:enabled')
+  assert(await guest.isHidden('#squadStart'))
+  await shot(host,'invite')
+  stage='private game'
+  await start(host,2)
+  await guest.tap('#lamp')
+  await member(1,'lit')
+  assert(!(await host.evaluate(()=>live.p.lantern)),'Guest must not toggle the host’s lantern')
+  await guest.keyboard.down('s')
+  try{await member(1,'move')}finally{await guest.keyboard.up('s')}
+  stage='attack'
+  await guest.keyboard.down('j')
+  try{await member(1,'swing')}finally{await guest.keyboard.up('j')}
+  await shot(guest,'guest')
+  stage='guest can act while the host is down'
+  await host.evaluate(()=>Object.assign(live.squad[0],{hp:0,down:1,turn:0}))
+  await host.waitForSelector('#squadWatch')
+  await guest.tap('#lamp')
+  await Promise.all(pages.map(p=>p.waitForFunction(()=>!live.squad[1].lantern)))
+  stage='host disconnection'
+  await host.tap('#squadLeave')
+  await host.tap('#squadExit')
+  await guest.waitForSelector('#squadError')
+  assert(await guest.innerText('#squadError'))
+  await guest.tap('#squadCancel')
+  for(const p of pages)await p.waitForSelector('body[data-mode=intro] #squadOpen')
+  stage='public room'
+  for(let id=0;id<size;id++){
+   const p=pages[id]||await open(id)
+   if(id===2)await p.setViewportSize({width:844,height:390})
+   await p.tap('#squadOpen')
+   await p.tap('#squadPublic')
+   await host.waitForFunction(n=>document.querySelectorAll('#squadRoster .occupied').length===n,id+1)
+   assert(await p.isHidden('#squadCopy'))
+  }
+  await shot(host,'match')
+  stage='public game'
+  await start(host,size)
+  // Preserve the simulation clock and input path while isolating these
+  // cooperative actions from random bites on slow software renderers.
+  await host.evaluate(()=>{
+   const tick=live.tick
+   live.tick=(...args)=>{
+    live.enemies=live.enemies.filter(e=>e.feralSlot!=null)
+    for(const e of live.enemies)e.cool=10
+    return tick(...args)
+   }
+  })
+  const follower=pages.at(-1)
+  await follower.tap('#lamp')
+  await member(size-1,'lit')
+  if(size===4)await shot(pages[2],'wide')
+  // Position a player beside an existing pickup on the authoritative field.
+  // The use action and inventory/loot changes still go through normal inputs.
+  stage='shared loot'
+  const log=await host.evaluate(id=>{
+   const m=live.squad.find(p=>p.slot===id)
+   const item=live.items.filter(i=>i.kind==='log').sort((a,b)=>ZGame.dist(a,m)-ZGame.dist(b,m))[0]
+   Object.assign(m,{x:item.x,z:item.z,y:item.y})
+   return {id:item.id,wood:m.wood}
+  },size-1)
+  await follower.waitForFunction(id=>live.near?.id===id,log.id)
+  await follower.tap('#interact')
+  await Promise.all(pages.map(p=>p.waitForFunction(([id,log])=>
+   !live.items.some(o=>o.id===log.id)&&live.squad.find(m=>m.slot===id).wood>log.wood,[size-1,log])))
+  stage='give first aid'
+  const recipient=size-1
+  await host.evaluate(id=>{
+   const member=live.squad.find(p=>p.slot===id)
+   Object.assign(member,{x:.3,z:4.1,y:0,work:0,stumble:0,dropFrom:null,vy:0})
+   Object.assign(live.squad[0],{x:.3,z:3.1,y:0,kit:1})
+  },recipient)
+  await host.tap('#squadGive[data-slot="'+recipient+'"]')
+  await shot(host,'give')
+  await host.tap('#squadSupplies [data-give=kit]')
+  await Promise.all(pages.map(p=>p.waitForFunction(id=>
+   live.squad[0].kit===0&&live.squad.find(m=>m.slot===id).kit===2,recipient)))
+  stage='revival'
+  await host.evaluate(id=>{
+   live.squad[0].vaccine=1
+   Object.assign(live.squad.find(p=>p.slot===id),{down:1,hp:0,rescue:0,lantern:false})
+  },recipient)
+  await follower.waitForSelector('#squadWatch.down')
+  await host.tap('#squadRevive')
+  await Promise.all(pages.map(p=>p.waitForFunction(id=>{
+   const m=live.squad.find(m=>m.slot===id)
+   return !m.hp&&m.rescue>0&&m.rescue<1
+  },recipient)))
+  await shot(host,'revive')
+  await Promise.all(pages.map(p=>p.waitForFunction(id=>{
+   const m=live.squad.find(m=>m.slot===id)
+   return m.hp===35&&!m.down&&!m.rescue&&live.squad[0].vaccine===0
+  },recipient)))
+  await follower.waitForSelector('#squadWatch',{state:'hidden'})
+  stage='friendly fire and conversion'
+  await host.evaluate(()=>{
+   live.action('swap','pistol')
+   live.action('attack',0)
+  })
+  await Promise.all(pages.map(p=>p.waitForFunction(()=>live.squad.at(-1).down&&live.squad.at(-1).turn>0)))
+  await host.evaluate(()=>{live.squad.at(-1).turn=.5})
+  await Promise.all(pages.map(p=>p.waitForFunction(id=>live.squad.at(-1).feral&&live.enemies.some(e=>e.feralSlot===id),recipient)))
+  await shot(host,'turned')
+  stage='spectator'
+  await follower.waitForSelector('#squadWatch')
+  assert(await follower.isHidden('#fight'))
+  await shot(follower,'spectator')
+  stage='shared rescue'
+  await host.evaluate(()=>{
+   live.fire=40;live.enemies.length=0;live.t=ZGame.DAY-.15
+   const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1]]
+   for(const m of live.squad)if(m.hp>0)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
+  })
+  await Promise.all(pages.map(p=>p.waitForSelector('#squadHome')))
+  await shot(host,'rescue')
+  const result=await host.innerText('#squadResult')
+  for(const page of pages){
+   assert.equal(await page.innerText('#squadTitle'),'生還')
+   assert.equal(await page.innerText('#squadResult'),result)
+   assert.deepEqual(await page.evaluate(()=>[endCount,rankCalls,localStorage.getItem('yaeiwithz.v2.best')]),[1,0,null])
+   assert.equal(await page.evaluate(()=>opens.at(-1)),'public')
+   if(rtc)assert(await page.evaluate(()=>rtcCount>0),'WebRTC peer missing')
+  }
+  await verifyResult(host,guest)
+  if(rtc)assert(traffic.every(count=>count()>0),'Each player should use local signaling')
+  for(const page of pages.slice().reverse()){
+   await page.tap('#squadHome')
+   await page.waitForSelector('body[data-mode=intro] #squadOpen')
+  }
+  assert.deepEqual(errors,[])
+  console.log('Edge OK:',rtc?'WebRTC + Firestore emulator':'BroadcastChannel','private invitation, guest controls, host exit, public '+size+'-player match, shared loot, giving, revival, friendly fire, conversion, spectating, rescue, no solo ranking or external requests')
+ }catch(err){
+  console.error('Co-op stage:',stage,errors)
+  for(const p of pages)console.error(await p.evaluate(()=>({
+   id:testSeat,mode:document.body.dataset.mode,opened:opens,title:document.querySelector('#squadLobby[open]')?.innerText,
+   local:window.live?.p?.slot,seconds:window.live?.t,team:window.live?.squad?.map(m=>[m.slot,m.hp,m.x,m.z,m.lantern,m.wood,m.kit,m.down,m.rescue,m.vaccine])
+  })).catch(()=>null))
+  throw err
+ }finally{await browser.close()}
+}
+main().catch(err=>{console.error(err);process.exitCode=1})

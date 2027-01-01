@@ -98,6 +98,8 @@ async function main(){
   assert.equal(await page.locator('#language').inputValue(),wk?'es':'ja')
   for(const lang of ['en','zh','ko','th','pt','es','ja']){
    await page.selectOption('#language',lang)
+   assert.doesNotMatch(await page.locator('[data-i18n="objective"]').first().textContent(),/50/)
+   assert.match(await page.locator('[data-i18n="guideRescue"]').textContent(),/50/)
    assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===3&&!document.querySelector('#craftMenu')))
   }
   if(wk)await page.selectOption('#language','es')

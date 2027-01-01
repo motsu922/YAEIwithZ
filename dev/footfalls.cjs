@@ -7,10 +7,28 @@ function sampleRig(){
  for(const hz of [30,60])for(const speed of [3.85,6.35]){
   const actor=window.ZActors.create('player',19),animate=actor.userData.animate
   const sole=new window.THREE.Vector3()
+  const feet=[-1,1].map(s=>({boot:actor.getObjectByName('foot'+s),previousZ:null}))
+  let airborne=0,clearance=0,slip=0,samples=0
   let previous=0,count=0,highest=0
   // One second to reach steady speed, then ten seconds of measurements.
   for(let i=1;i<=hz*11;i++){
    const side=animate({time:i/hz,speed})
+   if(speed===3.85&&i>hz){
+    let low=Infinity
+    for(const foot of feet){
+     // Follow the heel and toe of each boot. At push-off only the toe stays
+     // planted, so measure its drift after accounting for player translation.
+     low=Math.min(low,foot.boot.localToWorld(sole.set(0,-.113,-.086)).y)
+     foot.boot.localToWorld(sole.set(0,-.113,.15))
+     low=Math.min(low,sole.y)
+     const z=sole.y<.02?sole.z+speed*i/hz:null
+     if(z!==null&&foot.previousZ!==null){slip+=Math.abs(z-foot.previousZ);samples++}
+     foot.previousZ=z
+    }
+    if(low<-.003)throw Error('Boot below terrain')
+    if(low>.02)airborne++
+    clearance=Math.max(clearance,low)
+   }
    if(side===0)continue
    if(Math.abs(side)!==1||previous===side)throw Error('Feet did not alternate at '+hz+' Hz')
    previous=side
@@ -26,7 +44,7 @@ function sampleRig(){
   for(let i=1;i<=hz;i++)
    if(animate({time:12+i/hz,speed:8.5,roll:i/hz})!==0)throw Error('Step during roll')
   actor.userData.dispose()
-  rates.push({hz,speed,steps:count/10,highest})
+  rates.push({hz,speed,steps:count/10,highest,airborne:airborne/(10*hz),clearance,drift:samples?slip*hz/samples:null})
  }
  return rates
 }
@@ -35,6 +53,10 @@ function checkRig(rates){
  for(const r of rates){
   assert(Math.abs(r.steps-(r.speed===3.85?3:3.8))<.16,JSON.stringify(r))
   assert(r.highest<.025,'Boot above ground at contact: '+JSON.stringify(r))
+  if(r.speed===3.85){
+   assert(r.clearance<.04&&r.airborne<.28,'Walking looks like bounding: '+JSON.stringify(r))
+   assert(r.drift!==null&&r.drift<.31,'Planted toe slipping in m/s: '+JSON.stringify(r))
+  }
  }
  console.log('Alternating boot contacts, steps/s',rates.map(r=>r.hz+' Hz '+r.speed+' m/s '+r.steps))
 }

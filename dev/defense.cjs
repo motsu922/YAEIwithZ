@@ -259,7 +259,7 @@ test('Crates unlock weapons, repeated finds add ammunition, and ammo follows the
 test('Aiming respects facing, manual aim, cover, range, first target and shotgun spread', () => {
   for (const [weapon, distance, offset, hit] of [
     ['pistol', 10, 0, true], ['pistol', 15, 0, false],
-    ['rifle', 18, 0, true], ['rifle', 22, 0, false], ['rifle', 18, 2, false],
+    ['rifle', 18, 0, true], ['rifle', 24.9, 0, true], ['rifle', 25.1, 0, false], ['rifle', 18, 2, false],
     ['shotgun', 5, 1, true], ['shotgun', 9, 0, false]
   ]) {
     const {g,p,events} = camp()

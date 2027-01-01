@@ -3,6 +3,36 @@
 const assert=require('node:assert/strict'),{test}=require('node:test')
 const {start}=require('../simulation.js'),sample=require('../view.js')
 const dt=1/60
+test('a reversing stick and a late frame cannot rotate the body by half a turn',()=>{
+ const p={x:0,y:0,z:0,a:Math.PI,hp:100},pose={a:0}
+ sample(pose,p,1,5*dt,false)
+ assert.ok(pose.a>0&&pose.a<.65)
+ for(let i=0;i<25;i++)sample(pose,p,1,dt,false)
+ assert.ok(Math.abs(pose.a-p.a)<.01)
+})
+test('a slow frame does not skip mid-stride and the rig catches up gradually',()=>{
+ const T=require('../assets/three.min.js')
+ global.window={THREE:T}
+ require('../actors.js')
+ for(const speed of [3.85,6.35]){
+  const actors=[0,1].map(()=>window.ZActors.create('player',19))
+  const foot=actors.map(a=>a.getObjectByName('foot1'))
+  const pos=i=>foot[i].getWorldPosition(new T.Vector3())
+  let time=0
+  for(let n=0;n<36;n++){
+   for(let frame=0;frame<62;frame++){
+    time+=dt
+    for(const a of actors)a.userData.animate({time,speed})
+   }
+   assert.ok(pos(0).distanceTo(pos(1))<.0001,'lost time must not accumulate')
+   const from=pos(0)
+   for(let i=0;i<5;i++)actors[1].userData.animate({time:time+=dt,speed})
+   actors[0].userData.animate({time,speed})
+   assert.ok(pos(0).distanceTo(from)<(speed<4?.11:.18),'boot jumped over a pose')
+  }
+  for(const a of actors)a.userData.dispose()
+ }
+})
 test('camera travel depends on the path, not the display interval',()=>{
  for(const rate of [6,10]){
   let t=0,value=0

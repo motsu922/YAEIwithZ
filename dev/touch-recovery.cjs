@@ -1,0 +1,136 @@
+// node dev/local.cjs touch-recovery [--webkit]
+'use strict'
+const {chromium,webkit}=require('playwright')
+const assert=require('node:assert/strict')
+const url=new URL(process.argv[2]),wk=process.argv.includes('--webkit')
+assert(url.protocol==='http:'&&url.hostname==='127.0.0.1'||
+ url.protocol==='https:'&&['motsu922.github.io','yaei-wild-camp-922.web.app'].includes(url.hostname))
+
+async function test(page){
+ // Only the static game files are needed. No account or score requests.
+ await page.context().route('**/*',route=>{
+  const req=route.request(),u=new URL(req.url())
+  return req.method()==='GET'&&u.origin===url.origin&&u.pathname.startsWith(url.pathname)?route.continue():route.abort()
+ })
+ await page.clock.install()
+ await page.goto(url.href)
+ await page.waitForSelector('#start:enabled')
+ await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))
+ await page.evaluate(()=>{
+  const start=ZGame.start
+  ZGame.start=(...args)=>window.live=start(...args)
+  document.querySelector('#start').click()
+  const tick=live.tick
+  live.tick=(dt,input)=>{
+   window.lastInput={x:input.x,z:input.z,attack:input.attack}
+   return tick.call(live,dt,input)
+  }
+  Object.assign(live.p,{inv:90,hp:45,kit:2,wood:3,flashbang:1})
+  // WebKit has no constructible Touch. Supply the browser's contact lists
+  // directly, preserving each finger's target throughout the gesture.
+  const fingers=new Map()
+  window.finger=(type,id,point)=>{
+   if(type==='drop'){fingers.delete(id);return} // No release event reached JS.
+   const prev=fingers.get(id)
+   if(typeof point==='string'){
+    const b=document.querySelector('[data-act='+point+']').getBoundingClientRect()
+    point=[b.x+b.width/2,b.y+b.height/2]
+   }
+   const [clientX,clientY]=point||[prev.clientX,prev.clientY]
+   const target=prev?.target||document.elementFromPoint(clientX,clientY)
+   const touch={identifier:id,target,clientX,clientY,pageX:clientX,pageY:clientY}
+   if(type==='end'||type==='cancel')fingers.delete(id)
+   else fingers.set(id,touch)
+   const touches=[...fingers.values()]
+   target.dispatchEvent(Object.assign(new Event('touch'+type,{bubbles:true,cancelable:true}),
+    {touches,targetTouches:touches.filter(t=>t.target===target),changedTouches:[touch]}))
+  }
+ })
+ const send=(...args)=>page.evaluate(args=>finger(...args),args)
+ const advance=async(n=1)=>{for(let i=0;i<n;i++)await page.clock.fastForward(120)}
+ const check=async(direction,attack,why)=>{
+  await advance()
+  const input=await page.evaluate(()=>lastInput)
+  assert.deepEqual([Math.sign(input.x),input.z,input.attack],[direction,0,attack],why)
+ }
+ const stick=[65,725],right=[105,725],left=[25,725]
+ await send('start',0,stick)
+ await send('move',0,right)
+ await check(1,false,'First drag, including touch identifier zero')
+ assert(await page.evaluate(()=>live.p.speed>0))
+ await send('start',1,'attack')
+ await check(1,true,'Attack while moving')
+ assert(await page.evaluate(()=>live.p.swing>0))
+ await page.setViewportSize({width:390,height:783})
+ await advance(2)
+ await send('move',0,left)
+ await check(-1,true,'Browser toolbar height change must not drop either finger')
+ await send('cancel',1)
+ await check(-1,false,'Cancelling the attack leaves the stick active')
+
+ await send('drop',0)
+ await send('start',2,stick)
+ await send('move',2,right)
+ await check(1,false,'Left drag after missed release must steer without attacking')
+ await send('start',3,'attack')
+ await send('drop',3)
+ await send('move',2,left)
+ await check(-1,false,'Missing attack finger must stop firing on the next movement')
+ await send('end',2)
+ await check(0,false,'All controls released')
+
+ await advance(5)
+ await send('start',4,'heal')
+ await advance(2)
+ assert.equal(await page.evaluate(()=>live.holding?.key),'heal')
+ await send('drop',4)
+ await send('start',5,stick)
+ await send('move',5,right)
+ await check(1,false,'Lost tool release must not prevent movement')
+ await send('end',5)
+ await advance(11)
+ assert.deepEqual(await page.evaluate(()=>[live.p.kit,!!live.holding,document.querySelector('#building').hidden]),
+  [2,false,true],'Interrupted hold must not finish or spend a kit')
+
+ // Real browser tap exercises both Pointer Events and Touch Events.
+ const dodge=await page.locator('[data-act=dodge]').boundingBox()
+ await page.touchscreen.tap(dodge.x+dodge.width/2,dodge.y+dodge.height/2)
+ assert(await page.evaluate(()=>live.p.roll>0),'Dodge still works after interruptions')
+ await advance(4)
+ await send('start',6,'heal')
+ await advance(12)
+ await send('end',6)
+ assert.equal(await page.evaluate(()=>live.p.kit),1,'Fresh hold still works exactly once')
+ const weapon=await page.evaluate(()=>live.p.weapon)
+ await send('start',7,'swap')
+ await advance(4)
+ assert(await page.locator('#armory').isVisible(),'Weapon selection opens during hold')
+ await send('drop',7)
+ await send('start',7,stick) // iOS may reuse a previous identifier.
+ await send('move',7,left)
+ await check(-1,false,'A reused finger ID can steer')
+ assert(await page.locator('#armory').isHidden(),'Stale weapon selection closed')
+ assert.equal(await page.evaluate(()=>live.p.weapon),weapon)
+ await send('start',8,'flashbang')
+ await send('cancel',8)
+ await check(-1,false,'Flashbang cancellation preserves steering')
+ assert.equal(await page.evaluate(()=>live.p.flashbang),1,'Cancelled flashbang remains in inventory')
+ await send('end',7)
+ await send('start',9,'flashbang')
+ await send('end',9)
+ assert.equal(await page.evaluate(()=>live.p.flashbang),0,'Fresh release deploys flashbang')
+ await check(0,false,'No stale input')
+}
+
+async function main(){
+ const browser=wk?await webkit.launch():await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader']})
+ try{
+  const page=await browser.newPage({viewport:{width:390,height:844},locale:'ja-JP',isMobile:true,hasTouch:true,serviceWorkers:'block'})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await test(page)
+  assert.deepEqual(errors,[])
+  console.log(wk?'WebKit':'Edge','multi-touch recovery OK')
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

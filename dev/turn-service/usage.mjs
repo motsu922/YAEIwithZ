@@ -13,12 +13,14 @@ function requireValue(condition,category='invalid-report'){
  }
 }
 
-function date(ms){
- return new Date(ms).toISOString().slice(0,10)
+function timestamp(ms){
+ return new Date(ms).toISOString().slice(0,19)+'Z'
 }
 
 // Include the current UTC day and 31 previous dates even at month rollover.
-// The API's date bounds are inclusive. Omitting dimensions gives one sum
+// The live multi-day date_leq query missed current-day traffic. Use
+// adjacent half-open UTC windows, advancing the last bound on every poll.
+// Omitting dimensions gives one sum
 // per window, not just the top key, session, or billing region.
 function report(now){
  requireValue(Number.isSafeInteger(now)&&now>=0)
@@ -26,10 +28,10 @@ function report(now){
  const first=today-31*dayMs,fields=[]
  for(let offset=0;offset<32;offset+=7){
   const from=first+offset*dayMs
-  const start=date(from),end=date(Math.min(today,from+6*dayMs))
+  const start=timestamp(from),end=timestamp(Math.min(now+1000,from+7*dayMs))
   for(const [service,node] of Object.entries(datasets)){
    const alias=service+offset
-   fields.push({alias,query:`${alias}: ${node}(limit: 1, filter: {date_geq: "${start}", date_leq: "${end}"}) { sum { egressBytes } }`})
+   fields.push({alias,query:`${alias}: ${node}(limit: 1, filter: {datetime_geq: "${start}", datetime_lt: "${end}"}) { sum { egressBytes } }`})
   }
  }
  return fields

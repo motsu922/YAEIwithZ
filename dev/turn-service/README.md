@@ -29,7 +29,7 @@ Worker の障害時は、運用者がライブログで `relay-guard` と固定�
 
 ## 通信量による自動停止
 
-[Realtime の無料枠](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) は TURN と SFU で月間合計 1,000 GB です。この Worker は、対象アカウントの全 TURN キーと全 SFU アプリの送信量を合計して **900 GB（900,000,000,000 バイト）以上** で発行を止めます。集計対象は今日を含む直近 32 日分（UTC）です。請求日のずれに備えて月初にも前月分を含めるため、停止期間が請求月をまたぐことがあります。
+[Realtime の無料枠](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) は TURN と SFU で月間合計 1,000 GB です。この Worker は、対象アカウントの全 TURN キーと全 SFU アプリの送信量を合計して **900 GB（900,000,000,000 バイト）以上** で発行を止めます。今日を含む直近 32 日分（UTC）を最大 7 日ずつ重ならない区間で集計し、当日分の終了時刻を確認のたびに秒単位で更新します。請求日のずれに備えて月初にも前月分を含めるため、停止期間が請求月をまたぐことがあります。
 
 - 申込画面では MoQ Relay も無料枠を共有します。[MoQ の一覧 API](https://developers.cloudflare.com/api/realtime/moq/relays/methods/list/) は過去の転送量を返さないので、MoQ Relay を検出すると 32 日間発行を停止し、その後の再確認で残っていれば延長します。一覧を取得できない間も発行を見合わせます。監視の合間に作成・削除された MoQ の利用は検出できないため、同じアカウントで新たに MoQ を使う際には集計方法の再確認が必要です。
 - 全拠点で 1 個の SQLite 版 Durable Object を共有します。最初の発行前に集計し、認証情報が有効な間は新規の参加がなくても[アラーム](https://developers.cloudflare.com/durable-objects/api/alarms/)で約 45 秒ごとに再確認します。

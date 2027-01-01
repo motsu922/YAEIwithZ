@@ -54,22 +54,44 @@ test('fixed authenticated endpoint, no key restrictions, sums TURN and SFU over 
  const now=Date.parse('2024-03-01T00:00:01+09:00')
  assert.equal(await readUsage(env,now),1000000000045)
  assert.doesNotMatch(query,/keyId|username|appId|dimensions|dummy-test-only/)
- const windows=[['2024-01-29','2024-02-04'],['2024-02-05','2024-02-11'],['2024-02-12','2024-02-18'],
-  ['2024-02-19','2024-02-25'],['2024-02-26','2024-02-29']]
+ const windows=[['2024-01-29','2024-02-05T00:00:00Z'],['2024-02-05','2024-02-12T00:00:00Z'],
+  ['2024-02-12','2024-02-19T00:00:00Z'],['2024-02-19','2024-02-26T00:00:00Z'],['2024-02-26','2024-02-29T15:00:02Z']]
  for(const [prefix,node] of [['turn','callsTurnUsageAdaptiveGroups'],['sfu','callsUsageAdaptiveGroups']]){
   const lines=query.split('\n').filter(x=>x.includes(node))
   assert.equal(lines.length,5)
   windows.forEach(([start,end],i)=>assert.equal(lines[i].trim(),
-   `${prefix}${7*i}: ${node}(limit: 1, filter: {date_geq: "${start}", date_leq: "${end}"}) { sum { egressBytes } }`))
+   `${prefix}${7*i}: ${node}(limit: 1, filter: {datetime_geq: "${start}T00:00:00Z", datetime_lt: "${end}"}) { sum { egressBytes } }`))
  }
+})
+
+test('a second poll includes current-day traffic without gaps or double counting',async t=>{
+ const timestamp=Date.parse('2027-01-01T15:48:29.825Z')
+ const sampleTime=timestamp+28000
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  const {query}=JSON.parse(options.body)
+  const account=blank()
+  const parts=[...query.matchAll(/(turn\d+): .*?datetime_geq: "([^"]+)", datetime_lt: "([^"]+)"/g)]
+  assert.equal(parts.length,5)
+  let previousEnd
+  for(const [,name,from,to] of parts){
+   const start=Date.parse(from),end=Date.parse(to)
+   if(previousEnd!==undefined)assert.equal(start,previousEnd)
+   assert.ok(end>start&&end-start<=7*86400000)
+   if(start<=sampleTime&&sampleTime<end)account[name]=row(696)
+   previousEnd=end
+  }
+  return Response.json(payload(account))
+ })
+ assert.equal(await readUsage(env,timestamp),0)
+ assert.equal(await readUsage(env,timestamp+45000),696)
 })
 
 test('new year does not erase usage. Explicit empty windows and zero totals are valid',async t=>{
  const account=blank()
  t.mock.method(globalThis,'fetch',async(url,options)=>{
   const {query}=JSON.parse(options.body)
-  assert.match(query,/date_geq: "2026-12-01"/)
-  assert.match(query,/date_leq: "2027-01-01"/)
+  assert.match(query,/datetime_geq: "2026-12-01T00:00:00Z"/)
+  assert.match(query,/datetime_lt: "2027-01-02T00:00:00Z"/)
   return Response.json({...payload(account),errors:null})
  })
  const read=()=>readUsage(env,Date.UTC(2027,0,1,23,59,59))

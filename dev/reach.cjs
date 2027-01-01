@@ -9,7 +9,9 @@ assert(url.protocol==='http:'&&url.hostname==='127.0.0.1'||
 
 const sizes=[
  ['phone',390,844],['short',375,667],['small',320,568],
- ['wide',844,390],['landscape',667,375],['compact',568,320],['tablet',768,1024]
+ ['wide',844,390],['landscape',667,375],['compact',568,320],['tablet',768,1024],
+ ['safari-portrait',375,560],['safari-wide',844,320],['shortest',320,480],
+ ['notch',393,852,59,34,0],['notch-wide',852,393,0,21,59]
 ]
 const tools=['heal','trap','cook']
 const keys={heal:'KeyQ',cook:'KeyF',trap:'KeyB'},duration={heal:1200,cook:2000,trap:3200}
@@ -33,14 +35,22 @@ const setup=async page=>{
 }
 async function layout(page,touch){
  const problems=[]
- for(const [name,width,height] of touch?sizes:[['desk',1240,720]]){
+ for(const [name,width,height,top=0,bottom=0,side=0] of touch?sizes:[['desk',1240,720]]){
   await page.setViewportSize({width,height})
+  await page.evaluate(insets=>{
+   const css=document.documentElement.style
+   for(const [prop,px] of Object.entries(insets))css.setProperty('--'+prop,px?px+'px':'')
+  },{top,bottom,safeL:side,safeR:side})
   await page.clock.fastForward(120)
   await page.clock.fastForward(80) // WebGL frame after the resize event
   const check=await page.evaluate(actions=>{
    const problems=[],find=q=>document.querySelector(q)
    const row=find('#tools').getBoundingClientRect()
    const portrait=innerWidth<=620&&innerWidth<innerHeight
+   const mobile=matchMedia('(pointer:coarse)').matches
+   const gap=innerHeight-row.bottom
+   if(mobile&&innerWidth>innerHeight&&gap<31.5)problems.push('tools too close to browser controls')
+   const regular=mobile&&Math.min(innerWidth,innerHeight)>=390&&Math.max(innerWidth,innerHeight)>=844
    if(row.top+row.height/2<innerHeight/2)problems.push('utility row above midpoint')
    if(portrait){
     if(row.bottom>find('#stick').getBoundingClientRect().top+.5||
@@ -48,31 +58,44 @@ async function layout(page,touch){
      problems.push('expected tools above stick and to left of interact')
    }else if(Math.abs(row.left+row.width/2-innerWidth/2)>innerWidth*.20)
     problems.push('utility row outside lower middle')
-   for(const q of ['#interact','[data-act=flashbang]','#lamp',...(matchMedia('(pointer:coarse)').matches?['#stick']:[])])
+   for(const q of ['#interact','#lamp','#pause','#sound',...[...actions,'attack','swap','dodge','flashbang'].map(a=>'[data-act='+a+']'),...(mobile?['#stick']:[])])
     if(!find(q).getClientRects().length)problems.push('missing '+q)
-   for(const action of actions){
-    const el=find('#tools [data-act='+action+']')
+   const controls=[...document.querySelectorAll('#hud button,#system button,#stick')]
+    .filter(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden')
+   const name=el=>el.id||el.dataset.act
+   for(const [i,el] of controls.entries()){
+    const action=name(el)
     const {left,top,width,height,right,bottom}=el.getBoundingClientRect()
-    const label=el.querySelector('.holdLabel')
-    if(!label?.innerText.includes('長押し')||!label.getClientRects().length||
-       getComputedStyle(label).visibility==='hidden'||Number(getComputedStyle(label).opacity)===0)
-     problems.push(action+' missing visible hold instructions')
-    if(width<=0||height<=0||left<0||top<0||bottom>innerHeight||right>innerWidth||
-     !el.contains(document.elementFromPoint(left+width/2,top+height/2)))problems.push(action+' inaccessible')
-    for(const other of document.querySelectorAll('#hud button,#system button,#status,#objective,#stick,#radar,#fuel,#vaccine,#motion')){
-     if(other===el||!other.getClientRects().length)continue
+    const others=controls.slice(i+1)
+    if(actions.includes(action)){
+     const label=el.querySelector('.holdLabel')
+     if(!label?.innerText.includes('長押し')||!label.getClientRects().length||
+        getComputedStyle(label).visibility==='hidden'||Number(getComputedStyle(label).opacity)===0)
+      problems.push(action+' missing visible hold instructions')
+     if(regular&&height<60)problems.push(action+' short touch target')
+    }
+    if(mobile||actions.includes(action))others.push(...document.querySelectorAll('#status,#objective,#radar,#fuel,#vaccine,#motion'))
+    const pad=mobile?6:0
+    if(left<pad||top<pad||bottom>innerHeight-pad||right>innerWidth-pad)problems.push(action+' near screen edge')
+    if(mobile&&Math.min(width,height)<44)problems.push(action+' smaller than 44px')
+    // The joystick is drawn over the canvas, which receives the actual touch.
+    const hit=document.elementFromPoint(left+width/2,top+height/2)
+    if(el.id==='stick'?hit!==find('#world'):!el.contains(hit))problems.push(action+' inaccessible')
+    for(const other of others){
+     if(!other.getClientRects().length)continue
      const r=other.getBoundingClientRect()
      if(r.right>left+.5&&r.left<right-.5&&r.bottom>top+.5&&r.top<bottom-.5)
       problems.push(action+' overlaps '+(other.id||other.dataset.act))
     }
    }
-   return {problems,top:Math.round(row.top),left:Math.round(row.left)}
+   return {problems,top:Math.round(row.top),height:Math.round(row.height),gap:Math.round(gap)}
   },tools)
   console.log(width+'x'+height,check)
   problems.push(...check.problems.map(p=>width+'x'+height+' '+p))
   await page.screenshot({path:path.join(__dirname,name+'-reach.jpg'),quality:90})
  }
  if(touch){
+  await page.evaluate(()=>{for(const prop of ['top','bottom','safeL','safeR'])document.documentElement.style.removeProperty('--'+prop)})
   await page.setViewportSize({width:390,height:844})
   await page.clock.fastForward(120)
  }

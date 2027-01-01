@@ -1,0 +1,122 @@
+// node dev/local.cjs meters [--webkit]
+'use strict'
+const {chromium,webkit}=require('playwright')
+const assert=require('node:assert/strict')
+const path=require('node:path')
+
+async function inspect(page,stage,fireVisible=true){
+ const data=await page.evaluate(()=>{
+  function read(id){
+   const el=document.getElementById(id)
+   const {left,right,top,bottom,width,height}=el.getBoundingClientRect()
+   const css=getComputedStyle(el)
+   const x=left+width/2,y=top+height/2
+   return {left,right,top,bottom,x,y,
+    visible:width>0&&height>0&&css.visibility!=='hidden'&&Number(css.opacity)>0,
+    fits:left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight,
+    role:el.getAttribute('role'),now:el.getAttribute('aria-valuenow'),max:el.getAttribute('aria-valuemax'),
+    fire:!!el.querySelector('[data-icon=fire] svg,svg[data-icon=fire]'),
+    pass:css.pointerEvents==='none'&&!el.contains(document.elementFromPoint(x,y))}
+  }
+  return {lamp:read('lampMeter'),fire:read('fireMeter'),oil:Math.ceil(live.p.oil),fuel:Math.ceil(live.fire),
+   lit:live.p.lantern,width:innerWidth}
+ })
+ const {lamp,fire,oil,fuel,lit,width}=data
+ const check=(meter,now,max,label)=>{
+  const msg=stage+' '+label+' '+JSON.stringify(meter)
+  assert(meter.visible&&meter.fits&&meter.fire&&meter.pass,msg)
+  assert.equal(meter.role,'meter',msg)
+  assert.equal(meter.now,String(now),msg)
+  assert.equal(meter.max,String(max),msg)
+ }
+ check(lamp,oil,72,'lantern')
+ assert(Math.abs(lamp.x-width/2)<Math.max(120,width*.21),stage+' lantern must stay near player')
+ if(fireVisible){
+  check(fire,fuel,100,'campfire')
+  assert(lamp.right<=fire.left+.5||fire.right<=lamp.left+.5||
+   lamp.bottom<=fire.top+.5||fire.bottom<=lamp.top+.5,stage+' overlapping meters '+JSON.stringify(data))
+ }else assert(!fire.visible,'Campfire meter must disappear when the fire leaves the view')
+ console.log(stage,{oil,fuel,lit,lampX:Math.round(lamp.x),fireX:fireVisible?Math.round(fire.x):'hidden'})
+ return data
+}
+
+async function main(){
+ const url=new URL(process.argv[2]),phone=process.argv.includes('--webkit')
+ assert(url.protocol==='http:'&&url.hostname==='127.0.0.1'||
+  url.protocol==='https:'&&['motsu922.github.io','yaei-wild-camp-922.web.app'].includes(url.hostname))
+ const browser=phone?await webkit.launch():await chromium.launch({channel:'msedge',args:['--enable-unsafe-swiftshader']})
+ try{
+  const viewport=phone?{width:390,height:844}:{width:1240,height:720}
+  const page=await browser.newPage({viewport,locale:'ja-JP',isMobile:phone,hasTouch:phone,serviceWorkers:'block'})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort())
+  const shot=(suffix='',prefix=phone?'phone':'desk')=>page.screenshot({
+   path:path.join(__dirname,prefix+'-meters'+suffix+'.jpg'),quality:92
+  })
+  const advance=async frames=>{for(let i=0;i<frames;i++)await page.clock.fastForward(125)}
+  const use=(selector,key)=>phone?page.locator(selector).tap({timeout:4000}):page.keyboard.press(key)
+  await page.clock.install()
+  await page.goto(url.href,{timeout:60000})
+  await page.waitForSelector('#start:enabled')
+  await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now())+10000))
+  for(const selector of ['#lampMeter','#fireMeter'])assert(await page.locator(selector).isHidden(),selector+' on title screen')
+  await page.evaluate(()=>{
+   const start=ZGame.start
+   ZGame.start=(...args)=>window.live=start(...args)
+   document.querySelector('#start').click()
+   live.p.inv=90
+  })
+  await advance(2)
+  const initial=await inspect(page,'spawn')
+  assert.deepEqual([initial.oil,initial.fuel,initial.lit],[20,54,false])
+  await shot()
+  await use('#lamp','KeyL')
+  await advance(10)
+  const lit=await inspect(page,'burning')
+  assert(lit.lit&&lit.oil<initial.oil&&lit.fuel<initial.fuel)
+  // Approach the fire head-on to put the meters on the same vertical axis.
+  await page.evaluate(()=>Object.assign(live.p,{x:live.fireplace.x,z:live.fireplace.z+1.03}))
+  await advance(6)
+  const close=await inspect(page,'near fire')
+  assert(close.fire.x>initial.fire.x+25,'Fire meter must track the hearth as the camera moves')
+  await shot('-close')
+  if(phone){
+   await page.setViewportSize({width:844,height:390})
+   await advance(3)
+   await inspect(page,'landscape near fire')
+   await shot('','wide')
+   await page.setViewportSize(viewport)
+   await advance(3)
+   await inspect(page,'portrait again')
+  }
+  await page.evaluate(()=>{live.p.oil=.06;live.fire=.06})
+  await advance(2)
+  const out=await inspect(page,'empty')
+  assert.deepEqual([out.oil,out.fuel,out.lit],[0,0,false])
+  assert(await page.evaluate(()=>live.near===live.fireplace))
+  await use('#interact','KeyE')
+  await advance(4)
+  assert.equal((await inspect(page,'relit')).fuel,48)
+  // Use an actual fuel can, without depending on map generation.
+  await page.evaluate(()=>{
+   const can=live.items.find(item=>item.kind==='oil')
+   const {x,y,z}=live.p
+   Object.assign(can,{x,y,z})
+  })
+  await advance(1)
+  await use('#interact','KeyE')
+  await advance(3)
+  const refill=await inspect(page,'oil refill')
+  assert(refill.oil>0&&!refill.lit)
+  await page.evaluate(()=>Object.assign(live.p,{x:24,z:4}))
+  await advance(7)
+  await inspect(page,'distant fire',false)
+  await page.evaluate(()=>Object.assign(live.p,{x:.3,z:3.1}))
+  await advance(7)
+  await inspect(page,'return to camp')
+  assert.deepEqual(errors,[])
+  console.log(phone?'WebKit':'Edge','OK: meters, placement, consumption and refill')
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

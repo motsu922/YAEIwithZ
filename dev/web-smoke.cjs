@@ -53,7 +53,7 @@ async function smoke() {
     await click('#start')
     await page.waitForSelector('[data-mode=play] #hud')
     await page.waitForFunction(() => /^\d\d:\d\d$/.test(document.querySelector('#clock').textContent))
-    await click('[data-act=trap]')
+    await page.click('[data-act=trap]',{delay:260})
     await page.waitForSelector('#craftMenu')
     assert.deepEqual(await page.locator('[data-recipe]').evaluateAll(els => els.map(e => e.dataset.recipe)),
       ['stake', 'net', 'logfall'])

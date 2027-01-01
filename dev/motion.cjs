@@ -72,14 +72,14 @@ async function main() {
     console.log('Tools',buttons)
     for (const b of buttons) {
       assert.ok(b.fits && b.tappable,b.action+' must be visible and tappable')
-      assert.ok(b.y<viewport.height/2,b.action+' must be in the upper half')
+      assert.ok(b.y>viewport.height/2,b.action+' must be in the lower half')
     }
     assert.equal(await page.evaluate(()=>particles().count),0)
     const trap=buttons.find(b=>b.action==='trap')
     await page.mouse.move(trap.x,trap.y)
     await page.mouse.down()
     assert.equal(await page.locator('#craftMenu').isHidden(),true)
-    await page.mouse.move(trap.x,viewport.height*.62)
+    await page.mouse.move(trap.x,trap.y-75)
     await page.mouse.up()
     assert.equal(await page.locator('#craftMenu').isHidden(),true,'Dragging off a tool cancels the press')
     await page.mouse.click(trap.x,trap.y)

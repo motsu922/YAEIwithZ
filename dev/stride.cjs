@@ -55,25 +55,49 @@ test('holding movement against an obstacle makes no footsteps or drops',()=>{
  assert.equal(p.speed,0);assert.equal(p.x,0)
  assert.equal(events.filter(e=>['drip','step'].includes(e.type)).length,0)
 })
-test('narrow assist helps near misses but keeps deliberate shots on target',()=>{
- function shot(gun,x,z,aim=null){
-  const {g,p}=field()
+test('near misses receive limited assistance with each weapon, with tighter manual aim',()=>{
+ function shot(gun,x,z,aim){
+  const {g,p,events}=field()
   Object.assign(p,{arsenal:['axe',gun],shells:5,rounds:5})
   g.action('swap',gun)
   const e=g.spawn('walker',x,p.z+z)
   g.action('attack',aim)
-  return e.hp<e.max
+  const center=events.find(e=>e.type==='shot'&&!e.silent)
+  // Outer pellets can connect even without assistance. Inspect the central shot.
+  if(center.a!==0)assert.ok(e.hp<e.max)
+  return center.a!==0
  }
- assert(shot('pistol',.88,10))
- assert(!shot('pistol',1.09,10))
- assert(shot('rifle',.83,18))
- assert(!shot('rifle',1.01,18))
- assert(shot('pistol',.44,10,0))
- assert(!shot('pistol',.55,10,0))
- const {g,p,events}=field()
- g.action('swap')
- const side=g.spawn('runner',.5,p.z+5.5),target=g.spawn('walker',0,p.z+8)
- g.action('attack')
- assert.equal(side.hp,side.max);assert(target.dead)
- assert.equal(events.filter(e=>e.type==='hit').length,1)
+ for(const [gun,z,near,wide,manual,miss] of [
+  ['pistol',10,1.09,1.18,.58,.65],
+  ['shotgun',7,.52,.58,.51,.55],
+  ['rifle',18,1.01,1.12,.76,.81]
+ ]){
+  assert(shot(gun,near,z,null),gun)
+  assert(!shot(gun,wide,z,null),gun)
+  assert(shot(gun,manual,z,0),gun)
+  assert(!shot(gun,miss,z,0),gun)
+  assert(!shot(gun,near,-z,0),gun)
+ }
+ assert(!shot('pistol',1.49,13.8,null),'Long-range assistance has a lateral limit')
+ assert(!shot('rifle',.82,20,0),'Manual assistance never extends past 42 cm from the silhouette')
+})
+test('a deliberate direct shot takes precedence over a closer assisted target',()=>{
+ for(const aim of [null,0]){
+  const {g,p,events}=field()
+  g.action('swap')
+  const side=g.spawn('runner',.43,p.z+5.5),target=g.spawn('walker',0,p.z+8)
+  g.action('attack',aim)
+  assert.equal(side.hp,side.max);assert(target.dead)
+  assert.equal(events.filter(e=>e.type==='hit').length,1)
+ }
+})
+test('a near miss cannot bend toward a target obscured by solid cover',()=>{
+ for(const aim of [null,0]){
+  const {g,p,events}=field([{x:.29,z:13,r:.21}])
+  g.action('swap')
+  const target=g.spawn('walker',.58,p.z+10)
+  g.action('attack',aim)
+  assert.equal(target.hp,target.max)
+  assert.equal(events.find(e=>e.type==='shot').a,0)
+ }
 })

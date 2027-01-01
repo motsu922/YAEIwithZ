@@ -23,7 +23,7 @@ const {chromium,webkit}=require('playwright'),path=require('node:path'),assert=r
    Object.assign(g.p,{wood:3,vine:3,a:1.4})
    g.spawn('walker',1.5,14.2)
   })
-  await touch('[data-act=trap]')
+  await p.click('[data-act=trap]',{delay:260})
   await p.waitForSelector('#craftMenu')
   await shot('recipes')
   await touch('[data-recipe=logfall]')

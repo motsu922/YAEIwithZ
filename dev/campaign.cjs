@@ -23,7 +23,13 @@ async function main(){
   })
   await page.goto(url.href,{timeout:60000})
   await page.waitForSelector('#start:enabled')
-  await page.evaluate(()=>{const begin=ZGame.start;ZGame.start=(...args)=>window.live=begin(...args)})
+  await page.evaluate(()=>{
+   const begin=ZGame.start
+   ZGame.start=(...args)=>{
+    window.terrain=args[4]
+    return window.live=begin(...args)
+   }
+  })
   assert.equal(await page.locator('#language').inputValue(),wk?'es':'ja')
   for(const lang of ['en','zh','ko','th','pt','es','ja']){
    await page.selectOption('#language',lang)
@@ -38,6 +44,8 @@ async function main(){
   if(!remote)assert.match(await page.locator('#posts').textContent(),/A6BB96/)
   await page.click('#ranking header button')
   await page.click('#start')
+  const roots=await page.evaluate(()=>terrain.roots)
+  assert.equal(roots.length,8)
   await page.evaluate(()=>{
    live.t=92;live.fire=75;live.rush=1;live.p.inv=60
    Object.assign(live.p,{x:6,z:5,a:-Math.PI*.5})
@@ -45,7 +53,7 @@ async function main(){
   })
   await page.waitForTimeout(950);await shot('dark')
   await page.click('#lamp')
-  await page.waitForFunction(()=>live.p.lantern&&live.p.oil<49.4)
+  await page.waitForFunction(()=>live.p.lantern&&live.p.oil<19.4)
   await shot('lit')
   await page.evaluate(()=>{
    live.enemies=[];live.t=179.99;live.fire=30
@@ -60,6 +68,9 @@ async function main(){
   await page.click('#ranking header button')
   await page.click('#again')
   assert.equal(await page.evaluate(()=>live.day),2)
+  const later=await page.evaluate(()=>terrain.roots)
+  assert.equal(later.length,9)
+  assert.deepEqual(later.slice(0,8),roots)
   await page.evaluate(()=>{live.spawn('runner',live.p.x+1,live.p.z)})
   await page.waitForSelector('body[data-mode=lose]')
   await page.click('#panel .openRanks')
@@ -67,6 +78,9 @@ async function main(){
   await page.click('#ranking header button')
   await page.click('#go')
   assert.equal(await page.evaluate(()=>live.day),1)
+  const fresh=await page.evaluate(()=>terrain.roots)
+  assert.equal(fresh.length,8)
+  assert.notDeepEqual(fresh,roots)
   assert.deepEqual(errors,[])
   console.log(wk?'WebKit':'Edge','OK',url.hostname,'7 languages, no automatic post, lamp, helicopter, day 2, loss, retry')
  }finally{await browser.close()}

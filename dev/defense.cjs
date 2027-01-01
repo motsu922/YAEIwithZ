@@ -258,6 +258,7 @@ test('Lantern changes night sight, burns only while lit, refuels and shuts off w
   assert.equal(g.sight(target),0)
   assert.equal(g.sight(g.fireplace),1)
   const initial = p.oil
+  assert.equal(initial,20)
   g.action('lantern')
   assert.ok(p.lantern && g.sight(target) === 1)
   frames(g,60)
@@ -275,10 +276,19 @@ test('Lantern changes night sight, burns only while lit, refuels and shuts off w
   g.action('lantern')
   assert.ok(!p.lantern)
   pickup(g,g.items.find(i => i.kind === 'oil'))
-  assert.equal(p.oil,45)
+  assert.equal(p.oil,18)
   pickup(g,g.items.find(i => i.kind === 'cache'))
-  assert.equal(p.oil,75)
-  p.oil=172
+  assert.equal(p.oil,30)
+  p.oil=68
   pickup(g,g.items.find(i => i.kind === 'oil'))
-  assert.equal(p.oil,180)
+  assert.equal(p.oil,72)
+  assert.equal(events.filter(e=>e.type==='oil').at(-1).added,4)
+  const spare=g.items.find(i=>i.kind==='oil')
+  Object.assign(p,{x:spare.x,z:spare.z,y:spare.y})
+  g.action('use')
+  assert.ok(g.items.includes(spare),'A full tank must leave the can available for later')
+  assert.equal(events.at(-1).added,0)
+  p.oil=69
+  pickup(g,g.items.find(i=>i.kind==='cache'))
+  assert.equal(p.oil,72)
 })

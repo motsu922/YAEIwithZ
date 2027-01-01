@@ -32,17 +32,17 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
  assert(finds>50&&finds<145)
 }
 {
- const {x,z}=land.roots[0]
  for(const sprint of [false,true]){
   const g=start([],502,()=>{},null,land)
-  Object.assign(g.p,{x:x-1,z})
-  frames(g,22,{x:1,sprint})
+  const {x,z,dx,dz}=land.roots[0]
+  Object.assign(g.p,{x:x-dz,z:z+dx})
+  frames(g,22,{x:dz,z:-dx,sprint})
   assert.equal(g.p.hp,sprint?86:100)
  }
  const g=start([],502,()=>{},null,land),c=land.cliffs[0]
  Object.assign(g.p,{x:c.x,z:c.z+1,y:c.h})
  frames(g,70,{z:1})
- assert.equal(g.p.hp,64);assert.equal(g.p.y,0)
+ assert.equal(g.p.hp,100-Math.round(c.h*10));assert.equal(g.p.y,0)
  frames(g,45);g.action('heal');assert.equal(g.p.hp,100)
  assert(speedFactor({hp:5,stamina:10})<speedFactor({hp:5,stamina:100}))
  assert(speedFactor({hp:5,stamina:100})<speedFactor({hp:100,stamina:100}))

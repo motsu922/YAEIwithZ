@@ -73,6 +73,14 @@ async function main(){
    const dest=new URL(r.url())
    return dest.hostname===firestore&&dest.pathname===base+':commit'&&r.request().method()==='POST'&&r.ok()
   },{timeout:12000})
+  async function finishStamp(points){
+   await page.waitForSelector('#lastPlace[data-state=rank]',{timeout:6000})
+   assert.equal((await page.locator('#lastPoints').textContent()).replace(/\D/g,''),String(points))
+   const text=await page.locator('#lastPlace').innerText()
+   assert.equal(text,wk?'2.º de 2':'2人中 2位')
+   await page.waitForTimeout(870)
+   await shot('failed-rank')
+  }
   const current=()=>page.evaluate(()=>ZGame.score(live).score)
   const best=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('yaeiwithz.v2.best')).score)
   async function verifyRow(container,score){
@@ -164,6 +172,7 @@ async function main(){
   assert.equal(await best(),high)
   await shareLink(page,'#panel',2,high)
   await checkHome('#panel')
+  await finishStamp(high)
   await verifyRow('#panel',high)
   await shot('ranking-day2')
   await page.click('#ranking header button')
@@ -177,6 +186,7 @@ async function main(){
   const lower=await current()
   assert(lower>0&&lower<high)
   await shareLink(page,'#panel',1,lower)
+  await finishStamp(lower)
   await verifyRow('#panel',high)
   assert.equal(await best(),high)
   assert.equal(signups,1)

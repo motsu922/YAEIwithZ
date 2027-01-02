@@ -8,7 +8,7 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[],surges:0},listeners={}
@@ -22,7 +22,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}=
    returnToRoom(row){p.summary=row},waveResult(row){p.summary=row},
    error(why){assert.fail('Seat '+slot+' failed: '+why)}
   }
-  const ZTeamRank={init(){},recordWave(row){(p.practice??=[]).push({...row})},finish(record,submit){p.record=record;p.submit=submit}}
+  const ZTeamRank={init(){},recordCpu(row){(p.practice??=[]).push({...row})},finish(record,submit){p.record=record;p.submit=submit}}
   const ZCoopNet={async open({onMessage,onPeers,onClose}){
    p.disconnect=()=>onClose('network')
    p.join=()=>onPeers([0,1])
@@ -64,7 +64,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}=
    if(input!==null)guest.engine.hud()
   }
  }
- await host.api.connect({mode:publicMatch?'public':'private'})
+ await host.api.connect({mode:publicMatch?'public':'private',cpuWait})
  await guest.api.connect({mode:'join',code:'a'.repeat(32)})
  host.join();guest.join()
  if(train)return {host,guest,step}
@@ -94,7 +94,7 @@ test('each waiting player can train locally while the real game stays in the lob
  for(const p of [host,guest]){
   assert.equal(p.training,2)
   assert.equal(p.game.p.slot,0)
-  assert.equal(p.game.waves.training,true)
+  assert.equal(p.game.waves.breakLeft,0)
   assert.equal(p.out.length,0)
  }
  host.game.t=30;guest.game.kills=2
@@ -110,10 +110,33 @@ test('each waiting player can train locally while the real game stays in the lob
  assert.equal(guest.game.p.slot,1)
  for(const p of [host,guest]){
   assert.equal(p.game.waves.score,0)
-  assert.equal(p.game.waves.training,false)
+  assert.equal(p.game.waves.breakLeft,0)
   assert.equal(p.game.waves.number,1)
   assert.ok(p.game.t>0&&p.game.t<1)
  }
+})
+
+test('public CPU matchmaking launches one local squad and keeps the room available',async()=>{
+ const {host,guest,step}=await pair({train:true,publicMatch:true,cpuWait:true})
+ const field=host.game
+ assert.ok(field)
+ assert.equal(host.training,2)
+ assert.equal(field.squad.filter(m=>m.cpu).length,3)
+ assert.equal(guest.playing,undefined)
+ host.api.train()
+ assert.equal(host.game,field)
+ field.t=30
+ step(4,null)
+ assert.equal(field.waves.breakLeft,10)
+ host.api.stopTraining()
+ assert.equal(host.practice.length,1)
+ assert.equal(host.practice[0].size,4)
+ assert.equal(host.practice[0].cpu,3)
+ assert.equal(host.practice[0].waves,1)
+ host.api.start();step(12)
+ assert.equal(guest.game.waves.number,1)
+ assert.equal(host.game.waves.score,0)
+ assert.equal(host.game.squad.length,2)
 })
 
 test('losing the waiting room does not drop the local practice run or post it twice',async()=>{
@@ -252,7 +275,7 @@ test('CPU seats use host simulation, do not require a channel and get their own 
  assert.equal(g.t,t)
  guest.hide(false);step(30)
  assert.ok(g.t>t)
- g.t=600-1/60;step(2)
+ g.t=20*ZGame.WAVE_CYCLE-1/60;step(2)
  assert.equal(g.result,'')
  for(const m of g.squad)Object.assign(m,{hp:0,down:1})
  step(2)
@@ -298,6 +321,92 @@ test('CPU fills nonconsecutive vacancies up to four and never waits for a bot ac
   engine.finish()
   assert.equal(rank.cpu,4-seats.length)
   assert.equal(rank.size,4)
+ }
+})
+
+test('both screens follow a three-second vaccine rescue and the rise during intermission',async()=>{
+ for(const medic of [0,1]){
+  const {host,guest,step}=await pair()
+  step(12)
+  const patient=1-medic,worlds=[host.game,guest.game],helper=medic?guest:host
+  host.game.t=ZGame.WAVE_SECONDS
+  Object.assign(host.game.squad[medic],{x:0,z:6,vaccine:1})
+  Object.assign(host.game.squad[patient],{x:1,z:6,hp:0,down:1,turn:6})
+  step(6)
+  if(medic){
+   // A remote move cancels the injection without spending the dose.
+   helper.api.revive(patient)
+   step(60)
+   for(const world of worlds)assert.ok(world.squad[patient].rescue>.3)
+   step(6,{x:-1});step(6)
+   for(const world of worlds){
+    assert.equal(world.squad[medic].reviving,null)
+    assert.equal(world.squad[patient].rescue,0)
+    assert.equal(world.squad[medic].vaccine,1)
+   }
+  }
+  helper.api.revive(patient)
+  step(179)
+  for(const world of worlds){
+   assert.ok(world.waves.breakLeft>0)
+   assert.equal(world.p.slot,medic)
+   assert.equal(world.squad[medic].vaccine,1)
+   assert.equal(world.squad[medic].reviving,patient)
+   const m=world.squad[patient]
+   assert.equal(m.turn,6)
+   assert.equal(m.hp,0)
+   assert.ok(m.rescue>.97&&m.rescue<1)
+  }
+  step(1)
+  for(const [slot,world] of worlds.entries()){
+   assert.equal(world.p.slot,slot)
+   assert.equal(world.squad[medic].vaccine,0)
+   assert.equal(world.squad[medic].reviving,null)
+   const m=world.squad[patient]
+   assert.equal(m.hp,35)
+   assert.equal(m.down,0)
+   assert.equal(m.turn,0)
+   assert.equal(m.riseLeft,ZGame.RISE_SECONDS)
+  }
+  if(patient===1){
+   // The protected rise is a visual cue, not an extra input lock.
+   step(6,{x:1})
+   for(const world of worlds)assert.ok(world.squad[patient].x>1)
+  }else{
+   step(72)
+   for(const world of worlds)assert.ok(world.squad[patient].riseLeft>0)
+   step(6)
+  }
+  for(const world of worlds)assert.equal(world.squad[patient].riseLeft,0)
+ }
+})
+
+test('the host shares one WAVE 5 omen and its timing before the predicted boss arrives',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const worlds=[host.game,guest.game]
+ host.game.t=4*ZGame.WAVE_CYCLE-.1
+ step(3)
+ for(const world of worlds)assert.ok(!world.omen)
+ step(12)
+ const {elite,heading,flashes}=host.game.omen
+ assert.ok(Number.isFinite(heading))
+ assert.ok(flashes.length===2||flashes.length===3)
+ assert.ok(flashes.every((t,i)=>t>0&&t<(i?flashes[i-1]:ZGame.WAVE_CALM)))
+ for(let i=0;i<33;i++){
+  for(const world of worlds){
+   assert.equal(world.omen.elite,elite)
+   assert.equal(world.omen.heading,heading)
+   assert.deepEqual([...world.omen.flashes],[...flashes])
+   assert.ok(Math.abs(world.omen.left-(ZGame.WAVE_CALM-.15-i/10))<.001)
+   assert.ok(!world.enemies.some(e=>e.elite))
+  }
+  step(6)
+ }
+ step(9)
+ for(const world of worlds){
+  assert.ok(!world.omen)
+  assert.ok(world.enemies.some(e=>e.elite===elite))
  }
 })
 
@@ -536,7 +645,7 @@ test('the late pack and its sound cue cross the network once per wave, from the 
  const g=host.game
  for(const m of g.squad)m.inv=300
  for(const n of [0,1]){
-  const at=n*ZGame.WAVE_SECONDS+ZGame.SURGE_AT
+  const at=n*ZGame.WAVE_CYCLE+ZGame.SURGE_AT
   g.t=at-.22
   step(6)
   const count=g.enemies.length
@@ -564,7 +673,7 @@ test('each new wave refills only picked sites on both screens',async()=>{
  for(let wave=1;wave<=21;wave++){
   g.enemies.length=0;g.fire=40
   g.items.splice(g.items.indexOf(prev),1)
-  g.t=ZGame.WAVE_SECONDS*wave-.15
+  g.t=ZGame.WAVE_CYCLE*(wave-1)+ZGame.WAVE_SECONDS-.15
   step(6)
   assert.equal(guest.game.items.length,initial-1)
   step(9)
@@ -735,8 +844,25 @@ test('both peers see the quiet opening, rush, supplies and score past ten minute
  const items=game=>Array.from(game.items,i=>[i.id,i.kind])
  assert.ok(g.items.length>0)
  assert.deepEqual(items(guest.game),items(g))
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.number,1)
+  assert.equal(game.waves.breakLeft,10)
+  assert.equal(game.waves.cleared,1)
+  assert.equal(game.waves.remaining,0)
+  assert.equal(game.waves.score,500)
+  assert.ok(game.waves.quiet)
+ }
+ step(300)
+ for(const {game} of [host,guest])assert.equal(game.waves.breakLeft,5)
+ step(300)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.breakLeft,0)
+  assert.equal(game.waves.number,2)
+  assert.equal(game.waves.score,500)
+  assert.ok(game.waves.calm>3)
+ }
  g.kills=4
- g.t=599.8
+ g.t=20*ZGame.WAVE_CYCLE-.2
  step(24)
  for(const {game} of [host,guest]){
   assert.ok(game.t>600)

@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,WAVE_SECONDS,WAVE_CALM,FERAL_SECONDS,maxSquadEnemies,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,WAVE_CALM,FERAL_SECONDS,maxSquadEnemies,dist}=require('../simulation.js')
 function field(n=2,trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))
  g.joinSquad([0,1,2,3].slice(0,n))
@@ -192,8 +192,10 @@ test('a mutant lasts fifteen combat seconds, then vanishes with no drops, credit
  const before=g.items.slice()
  time(59)
  const atBoundary=e.feralLeft
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ time(WAVE_BREAK*60)
  assert.ok(g.waves.calm)
- time(209)
+ time(WAVE_CALM*60-1)
  assert.equal(e.feralLeft,atBoundary)
  time(FERAL_SECONDS*60-59)
  assert.ok(g.enemies.includes(e))
@@ -248,7 +250,7 @@ test('seat churn cannot overflow snapshots, duplicate a slot marker or inflate f
  }
  assert.equal(g.enemies.filter(e=>e.feralLeft>0).length,5)
  g.enemies=[]
- g.t=WAVE_SECONDS+WAVE_CALM
+ g.t=WAVE_CYCLE+WAVE_CALM
  time(1)
  assert.equal(g.enemies.length,1)
  assert.equal(g.spawn('howler',-6,-7).max,320)
@@ -332,7 +334,7 @@ test('the last survivor keeps fighting at ten minutes unless the squad is wiped'
   if(wipe)Object.assign(b,{hp:0,down:1})
   time(1)
   assert.equal(g.result,wipe?'lose':'')
-  assert.equal(g.waves.number,21)
+  assert.equal(g.waves.number,16)
   assert.ok(Math.abs(g.t-600)<1e-7)
  }
 })
@@ -366,7 +368,7 @@ test('looted supplies return every wave only in co-op',()=>{
    g.enemies.length=0
   }
   assert.equal(solo.items.length,0)
-  if(frame%(WAVE_SECONDS*60)===0){
+  if(frame%(WAVE_CYCLE*60)===WAVE_SECONDS*60){
    assert.ok(team.items.length>0)
    assert.equal(new Set(team.items.map(i=>i.id)).size,team.items.length)
    loot(team)

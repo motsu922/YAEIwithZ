@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,dist,DAY,WAVE_CALM}=require('../simulation.js')
+const {start,dist,DAY,WAVE_CYCLE,WAVE_CALM}=require('../simulation.js')
 const dt=1/60
 const hp={howler:320,charger:340,spitter:280,guard:290,hound:148}
 const types=Object.keys(hp)
@@ -51,18 +51,63 @@ function solo(day,seed=502){
  return start([],seed,undefined,null,undefined,prior)
 }
 
+test('omens vary in spacing and pulse count, always predicting the actual attacker',()=>{
+ const counts=new Set(),signatures=new Set(),seen=new Set()
+ for(let seed=1;seed<=30;seed++){
+  const {g,step}=field(2,[],seed*71837,false)
+  g.t=4*WAVE_CYCLE-.05
+  step(2);assert.ok(!g.omen)
+  step(2)
+  const {flashes,elite,heading}=g.omen
+  counts.add(flashes.length);seen.add(elite);signatures.add(flashes.join(','))
+  assert.ok(flashes[0]<WAVE_CALM&&flashes.at(-1)>.3)
+  assert.ok(flashes.slice(1).every((t,i)=>flashes[i]-t>=.7))
+  step(208)
+  assert.deepEqual(g.omen.flashes,flashes)
+  assert.equal(g.omen.heading,heading)
+  assert.ok(g.omen.left<.02)
+  step()
+  assert.ok(!g.omen)
+  assert.equal(checkWave(g.enemies,2,true),elite)
+  const boss=g.enemies.find(e=>e.elite),p=g.squad[0]
+  assert.ok(Math.cos(Math.atan2(boss.x-p.x,boss.z-p.z)-heading)>.96)
+ }
+ assert.deepEqual(counts,new Set([2,3]))
+ assert.deepEqual(seen,new Set(types))
+ assert.equal(signatures.size,30)
+})
+test('do not warn for normal waves or stack another encounter on a living boss',()=>{
+ for(const n of [1,4,5]){
+  const {g,step}=field(2,[],123,false)
+  if(n===5)g.spawn('guard',0,11)
+  g.t=(n-1)*WAVE_CYCLE
+  for(let i=0;i<210;i++){step();assert.ok(!g.omen)}
+  assert.equal(g.enemies.filter(e=>e.elite).length,Number(n===5))
+ }
+})
 test('solo from day two gets one elite encounter on the first wave after 90s',()=>{
  for(const day of [2,10,50]){
   const g=solo(day)
-  let appeared=false
+  let appeared=false,warning,arrival
   assert.equal(g.day,day)
   for(let frame=1;frame<=DAY*60+1;frame++){
    g.fire=50
    g.tick(dt)
+   if(g.omen){
+    assert.equal(appeared,false)
+    warning??=g.omen.elite
+    arrival??=g.t+g.omen.left
+    assert.equal(warning,g.omen.elite)
+    assert.ok(Math.abs(g.t+g.omen.left-arrival)<.02)
+   }
    if(!g.enemies.length)continue
    const due=!appeared&&frame>90*60
-   checkWave(g.enemies,1,due)
-   if(due)appeared=true
+   const type=checkWave(g.enemies,1,due)
+   if(due){
+    appeared=true
+    assert.equal(warning,type)
+    assert.ok(Math.abs(g.t-arrival)<.02)
+   }
    g.enemies.length=0
   }
   assert.ok(appeared)
@@ -86,11 +131,12 @@ test('solo day two supports every type and resolves attacks without a team roste
 
 test('day-one solo has no elite, co-op gets a distinct encounter every fifth wave',()=>{
  for(const size of [1,2,3,4]){
-  const {g,step}=field(size,[],502,false),due=[123.5,273.5,423.5,573.5],seen=new Set()
+  const {g,step}=field(size,[],502,false),due=[163.5,363.5,563.5,763.5],seen=new Set()
   // Keep solo going beyond dawn and measure the team waves without a crowd cap.
-  for(let frame=1;frame<=600*60;frame++){
+  for(let frame=1;frame<=20*WAVE_CYCLE*60;frame++){
    g.fire=0
    step()
+   if(size===1)assert.ok(!g.omen)
    if(!g.enemies.length)continue
    const scheduled=size>1&&frame>=due[0]*60
    const type=checkWave(g.enemies,size,scheduled)
@@ -111,7 +157,7 @@ function firstWave(size,index){
  const g=size===1?solo(2,seed):field(size,[],seed,false).g
  // Skip the earlier scripted rushes, so only the requested wave is present.
  g.rush=g.big=g.last=1
- g.t=size===1?90:123.5
+ g.t=size===1?90:4*WAVE_CYCLE+WAVE_CALM
  g.tick(dt)
  const type=checkWave(g.enemies,size,true)
  return {g,type}
@@ -141,7 +187,7 @@ test('elites cannot spawn on solo day one or stack in the next team window',()=>
   const {g,count,step}=field()
   const e=g.spawn(type,0,11)
   e.stun=20
-  g.t=123.5
+  g.t=4*WAVE_CYCLE+WAVE_CALM
   step(240)
   assert.ok(g.enemies.includes(e))
   assert.equal(g.enemies.filter(i=>i.elite).length,1)

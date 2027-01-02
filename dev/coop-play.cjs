@@ -48,7 +48,7 @@ async function setupRTC(page,relay){
    assert.equal(method,'POST')
    const {from}=JSON.parse(body).structuredQuery
    assert.equal(from.length,1)
-   assert(['zDropins',waves?'zWaveScores':cpu?'zCpuWaveScores':'zTeamWaveScores'].includes(from[0].collectionId))
+   assert(['zDropins',waves||cpu?'zCpuWaveScores':'zTeamWaveScores'].includes(from[0].collectionId))
   }else if(/^\/z(?:TeamWave|CpuWave|Wave)Scores\/[a-f0-9]{32}$/.test(path)){
    assert.equal(method,'GET')
   }else{
@@ -115,6 +115,7 @@ async function setupRTC(page,relay){
 }
 
 function mockConnection(){
+ window.RTCPeerConnection??=class {}
  const factory=createZScores
  window.createZScores=()=>({...factory(),session:async()=>{throw Error('Offline')}})
  ZCoopNet.waiting=async()=>3
@@ -225,9 +226,9 @@ async function main(){
     ZRank.finish=(...args)=>{window.rankCalls++;return rank(...args)}
    })
    if(waves)await page.evaluate(()=>{
-    const save=ZTeamRank.recordWave
+    const save=ZTeamRank.recordCpu
     window.waveRecords=[]
-    ZTeamRank.recordWave=row=>{waveRecords.push(row);save(row)}
+    ZTeamRank.recordCpu=row=>{waveRecords.push(row);save(row)}
    })
    return page
   }
@@ -341,12 +342,13 @@ async function main(){
    const humans=pages.length
    stage='CPU squad: '+humans+' human(s)'
    await host.tap(humans===1?'#squadCpu':'#squadFill')
+   if(humans===1)await host.tap('#squadCpuLocal')
    await inGame(4)
    await Promise.all(pages.map(p=>p.waitForFunction(n=>live.t>0&&
     live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
     document.querySelectorAll('#squadStrip > span.cpu[aria-label*="CPU"]').length===4-n,humans)))
    stage='CPU movement and combat'
-   await host.waitForFunction(()=>!live.waves.calm)
+   await host.waitForFunction(()=>!live.waves.quiet)
    // Only the host places the target. Leave all players idle and verify that
    // the simulated teammates move and score on every connected screen.
    const positions=await host.evaluate(()=>{
@@ -394,9 +396,10 @@ async function main(){
    // wiping the team so a stale snapshot cannot pass as a fresh result.
    await host.evaluate(n=>{
     live.enemies.length=0
-    live.t=live.waves.origin+n*ZGame.WAVE_SECONDS-.1
+    live.t=live.waves.origin+(n-1)*ZGame.WAVE_CYCLE+ZGame.WAVE_SECONDS-.1
    },completed)
-   await Promise.all(pages.map(p=>p.waitForFunction(n=>live.waves?.cleared===n&&live.waves.number===n+1&&
+   await Promise.all(pages.map(p=>p.waitForFunction(n=>live.waves?.cleared===n&&live.waves.number===n&&live.waves.breakLeft>0&&
+    document.querySelector('#objective.intermission:not(.surge)')&&document.querySelector('#waveTitle').hidden&&
     live.waves.score===500*n+100*live.waves.kills&&!live.result&&document.body.dataset.mode==='play',completed)))
    await host.evaluate(()=>{
     live.enemies.length=0
@@ -414,7 +417,7 @@ async function main(){
   async function endless(host,peak=pages.length){
    stage='still night after the solo rescue time'
    const tallies=await host.evaluate(()=>{
-    live.fire=40;live.enemies.length=0;live.t=live.waves.origin+181
+    live.fire=40;live.enemies.length=0;live.t=live.waves.origin+6*ZGame.WAVE_CYCLE+1
     const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1],[-3.55,3.1]]
     for(const m of live.squad)if(m.hp>0)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
     return live.squad.map(m=>m.kills)
@@ -424,7 +427,7 @@ async function main(){
     !live.result&&!endCount&&document.body.dataset.mode==='play')))
    if(!dropin){
     stage='co-op Howler charge, visual tell and flash interrupt'
-    await host.waitForFunction(()=>!live.waves.calm)
+    await host.waitForFunction(()=>!live.waves.quiet)
     await host.evaluate(()=>{
      live.enemies.length=0
      Object.assign(live.p,{x:2.1,z:5.2,flashbang:1,lantern:true,oil:50,cool:0})
@@ -632,7 +635,7 @@ async function main(){
    const peak=pages.length
    if(third){
     stage='a lethal bite and personal exit do not stop other players'
-    await host.waitForFunction(()=>!live.waves.calm)
+    await host.waitForFunction(()=>!live.waves.quiet)
     await host.evaluate(()=>{
      const m=live.squad[2]
      Object.assign(m,{x:0,y:0,z:7,a:0,inv:0,vaccine:0})
@@ -678,8 +681,16 @@ async function main(){
   }
   const host=await open(0)
   if(waves){
-   async function practice(page,roomCount){
-    await page.tap(roomCount?'#squadTrain':'#squadTrainSolo')
+   async function cpuWhileWaiting(page,roomCount,publicMatch=false){
+    if(publicMatch){
+     assert.equal(await page.locator('#squadTrainSolo').count(),0)
+     await page.tap('#squadCpu')
+     await page.waitForSelector('#squadCpuOptions')
+     await page.tap('#squadCpuBack')
+     assert.deepEqual(await page.evaluate(()=>opens),[])
+     await page.tap('#squadCpu')
+     await page.tap('#squadCpuWait:enabled')
+    }else await page.tap('#squadTrain')
     await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
     if(roomCount)assert.equal(await page.innerText('#waveBack b'),roomCount+'/4')
@@ -689,7 +700,15 @@ async function main(){
      live.p.wood=55
      live.t=29.98
     })
-    await page.waitForFunction(()=>live.waves.cleared===1)
+    await page.waitForFunction(()=>live.waves.cleared===1&&live.waves.breakLeft>0)
+    assert.equal(await page.innerText('#clock'),'休憩')
+    assert.equal(await page.isVisible('#waveTitle'),false)
+    if(publicMatch){
+     assert.deepEqual(await page.evaluate(()=>opens),['public'])
+     await page.evaluate(()=>live.t=39.95)
+     await page.waitForSelector('#waveTitle')
+     assert.equal(await page.innerText('#clock'),'WAVE 2')
+    }
    }
    async function checkWave(page,count){
     assert.deepEqual(await page.evaluate(()=>[waveRecords.length,rankCalls,endCount,!!window.teamResult]),[count,0,0,false])
@@ -697,44 +716,45 @@ async function main(){
     assert.ok(row.waves>=1)
     assert.equal(row.score,row.waves*500+row.kills*100)
     await page.waitForFunction(([id,online])=>
-     JSON.parse(localStorage.getItem('yaeiwithz.v1.wave.'+id))?.pending===!online,[row.id,rtc])
+     JSON.parse(localStorage.getItem('yaeiwithz.v1.cpuwave.'+id))?.pending===!online,[row.id,rtc])
     if(rtc){
-     const r=await fetch(emulator+'/zWaveScores/'+row.id)
+     const r=await fetch(emulator+'/zCpuWaveScores/'+row.id)
      assert.equal(r.status,200)
      const {fields}=await r.json()
-     for(const k of ['waves','score','kills'])assert.equal(Number(fields[k].integerValue),row[k])
-     for(const collection of ['zTeamWaveScores','zCpuWaveScores'])
+     for(const k of ['waves','score','kills','size','cpu'])assert.equal(Number(fields[k].integerValue),row[k])
+     for(const collection of ['zTeamWaveScores','zWaveScores'])
       assert.equal((await fetch(emulator+'/'+collection+'/'+row.id)).status,404)
     }
     return row
    }
-   stage='standalone WAVE score and result'
+   stage='CPU play with public matchmaking and a 10s intermission'
    assert.equal(await host.innerText('#squadOpen b'),'co-op')
    await host.tap('#squadOpen')
-   await practice(host,0)
+   await cpuWhileWaiting(host,1,true)
    await host.evaluate(()=>{for(const m of live.squad)Object.assign(m,{hp:0,down:1})})
    await host.waitForSelector('#waveResult')
    const first=await checkWave(host,1)
    assert.equal(await host.innerText('#waveCleared'),String(first.waves))
    assert.equal(await host.innerText('#waveKills'),String(first.kills))
-   assert.ok(await host.isHidden('#waveRoom'))
+   assert.ok(await host.isVisible('#waveRoom'))
    await shot(host,'wave-result')
    if(rtc){
     await host.tap('#waveRank')
-    await host.waitForSelector('#teamWaveTab[aria-pressed=true]')
+    await host.waitForSelector('#teamCpuTab[aria-pressed=true]')
     await host.waitForSelector('.teamRow.mine')
     await shot(host,'wave-ranking')
     await host.tap('#teamClose')
    }
-   await host.tap('#waveHome')
-   assert.deepEqual(await host.evaluate(()=>opens),[])
-   await checkPeers([0])
+   await host.tap('#waveRoom')
+   await host.waitForSelector('#squadRoster')
+   await host.tap('#squadBack')
+   await host.waitForSelector('body[data-mode=intro] #squadOpen')
    stage='host training with private room open'
    await host.tap('#squadOpen')
    await host.tap('#squadHost')
    await host.tap('#squadCopy')
    const invite=await host.inputValue('#squadLink')
-   await practice(host,1)
+   await cpuWhileWaiting(host,1)
    await host.tap('#waveBack')
    await host.tap('#waveStay')
    assert.ok(await host.isHidden('#squadLobby'))
@@ -747,7 +767,7 @@ async function main(){
    assert.equal(await guest.locator('#squadRoster .occupied').count(),2)
    assert.equal(await host.evaluate(()=>live.squad.filter(m=>m.cpu).length),3)
    await shot(host,'wave-wait')
-   await practice(guest,2)
+   await cpuWhileWaiting(guest,2)
    await checkPeers([1,1])
    stage='return without closing room'
    await host.tap('#waveBack')
@@ -770,7 +790,7 @@ async function main(){
    }
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','WAVE standalone loss, training during invite, guest joins, lobby return, independent scores, fresh wave match')
+   console.log(wk?'WebKit OK:':'Edge OK:','CPU with matchmaking, break, invite, guest joins, lobby return, CPU scores, fresh wave match')
    return
   }
   if(cpu){
@@ -778,6 +798,7 @@ async function main(){
    await host.tap('#squadOpen')
    assert.match(await host.innerText('#squadCpu'),/CPUと協力/)
    await host.tap('#squadCpu')
+   await host.tap('#squadCpuLocal')
    await inGame(4)
    await host.tap('#squadLeave')
    await host.tap('#squadExit')
@@ -1009,7 +1030,7 @@ async function main(){
   })
   const follower=pages.at(-1)
   stage='individual kills'
-  await host.waitForFunction(()=>!live.waves.calm)
+  await host.waitForFunction(()=>!live.waves.quiet)
   await host.evaluate(()=>{
    live.enemies.length=0
    const local=live.p

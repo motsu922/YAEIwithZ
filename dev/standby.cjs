@@ -1,36 +1,40 @@
 // node --test dev/standby.cjs
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,WAVE_SECONDS,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
+const {start,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,RESTOCK,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
 const dt=1/60
 function field(events=[]){
  const g=start([],502,e=>events.push(e))
  g.joinSquad([0,1,2,3])
- g.startWaves()
+ for(const m of g.squad)if(m.slot)m.cpu=true
  return g
 }
 function step(g,frames){
  for(let i=0;i<frames;i++)g.tick(dt)
 }
 
-test('squads use waves, local training is opt-in and neither changes solo or the tutorial',()=>{
+test('human and CPU teams share the same WAVE rules, separate from solo and the tutorial',()=>{
  const g=start()
- assert.throws(()=>g.startWaves())
+ assert.equal(g.waves,undefined)
  g.joinSquad([0,1,2,3])
- assert.equal(g.waves.training,false)
- g.t=600-dt
- assert.throws(()=>g.startWaves())
- g.tick(dt)
- assert.equal(g.result,'')
- assert.equal(g.waves.number,21)
+ const team=field()
+ assert.deepEqual({...team.waves},{...g.waves})
+ assert.equal(team.practice,false)
+ assert.equal(team.squad.filter(p=>p.cpu).length,3)
+ assert.equal(team.waves.quiet,true)
+ assert.equal(team.waves.calm,3.5)
+ assert.equal(team.waves.breakLeft,0)
+ assert.equal(team.waves.score,0)
+ for(const match of [g,team]){
+  match.t=600-dt
+  match.tick(dt)
+  assert.equal(match.result,'')
+  assert.equal(match.waves.number,16)
+  assert.equal(match.waves.cleared,15)
+ }
  const practice=start([],502,undefined,null,undefined,null,true)
- assert.throws(()=>practice.startWaves())
+ assert.equal(practice.waves,undefined)
  assert.equal(practice.lesson.topic,'Move')
- const training=field()
- assert.throws(()=>training.startWaves())
- assert.equal(training.practice,false)
- assert.deepEqual({...training.waves},{origin:0,baseKills:0,training:true,
-  number:1,cleared:0,remaining:30,kills:0,score:0,calm:3.5,rescueLeft:null})
 })
 
 test('drop-in begins WAVE 1 in the same world, with a fresh clock and score',()=>{
@@ -64,11 +68,17 @@ test('drop-in begins WAVE 1 in the same world, with a fresh clock and score',()=
  assert.ok(!g.items.some(i=>i.kind===site.kind&&dist(i,site)<.01))
  step(g,1)
  assert.equal(g.t,167)
+ assert.equal(g.waves.breakLeft,10)
+ assert.equal(g.waves.number,1)
  assert.equal(g.waves.score,500)
  assert.ok(g.items.some(i=>i.kind===site.kind&&dist(i,site)<.01))
+ step(g,WAVE_BREAK*60)
+ assert.equal(g.waves.number,2)
+ assert.equal(g.waves.breakLeft,0)
+ assert.equal(g.waves.score,500)
 })
 
-test('late arrivals can still revive the host past 600s, with no training timeout in co-op',()=>{
+test('late arrivals can still revive the host past 600s',()=>{
  const g=start([],502)
  g.joinSquad([0,1])
  g.t=600
@@ -76,7 +86,6 @@ test('late arrivals can still revive the host past 600s, with no training timeou
  Object.assign(host,{hp:0,down:1})
  for(let i=0;i<13*60;i++){g.enemies.length=0;g.tick(dt)}
  assert.equal(g.result,'')
- assert.equal(g.waves.rescueLeft,null)
  const guest=g.addMember(2)
  assert.equal(guest.inv,3)
  Object.assign(guest,{x:host.x,z:host.z+1,vaccine:1})
@@ -86,7 +95,7 @@ test('late arrivals can still revive the host past 600s, with no training timeou
  step(g,180)
  assert.equal(host.hp,35)
  assert.equal(guest.vaccine,0)
- assert.equal(g.waves.number,21)
+ assert.equal(g.waves.number,16)
  assert.equal(g.result,'')
 })
 
@@ -109,7 +118,89 @@ test('even gunfire and a pending perimeter scout cannot skip the first 3.5 secon
  assert.equal(events.filter(e=>e.type==='roar').length,1)
 })
 
-test('new waves interrupt old bites and elite attacks and replenish depleted sites quietly',()=>{
+test('completion credits and restocks once before a ten-second break, followed by the next calm',()=>{
+ assert.deepEqual([WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,RESTOCK],[30,10,40,40])
+ const g=field(),w=g.waves
+ const initial=g.items.length
+ for(let round=1;round<=3;round++){
+  const begin=(round-1)*WAVE_CYCLE
+  g.t=begin+WAVE_SECONDS-2*dt
+  g.items.pop()
+  g.tick(dt)
+  g.enemies=[]
+  assert.equal(w.remaining,1)
+  assert.equal(w.breakLeft,0)
+  assert.equal(w.quiet,false)
+  assert.equal(w.cleared,round-1)
+  assert.equal(g.items.length,initial-1)
+  for(let i=0;i<WAVE_BREAK*60;i++){
+   g.tick(dt)
+   assert.equal(w.number,round)
+   assert.equal(w.cleared,round)
+   assert.equal(w.score,round*500)
+   assert.equal(w.remaining,0)
+   assert.equal(w.calm,0)
+   assert.equal(w.quiet,true)
+   assert.equal(w.breakLeft,WAVE_BREAK-Math.floor(i/60))
+   assert.equal(g.items.length,initial)
+   assert.equal(g.enemies.length,0)
+  }
+  const collected=g.items.pop()
+  g.tick(dt)
+  assert.equal(w.number,round+1)
+  assert.equal(w.cleared,round)
+  assert.equal(w.score,round*500)
+  assert.equal(w.breakLeft,0)
+  assert.equal(w.remaining,WAVE_SECONDS)
+  assert.equal(w.calm,WAVE_CALM)
+  assert.equal(w.quiet,true)
+  assert.equal(g.items.length,initial-1)
+  g.items.push(collected)
+ }
+})
+
+test('a break allows rescue, movement and barricade reinforcement while infection is paused',()=>{
+ const g=field(),[medic,patient,worker,scout]=g.squad
+ Object.assign(medic,{x:0,z:6,vaccine:1})
+ Object.assign(patient,{x:0,z:7.5,hp:0,down:1,turn:1})
+ Object.assign(worker,{x:5,z:8,a:0,wood:2})
+ Object.assign(scout,{x:-5,z:6})
+ g.t=WAVE_SECONDS-dt
+ g.tick(dt)
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ assert.equal(patient.turn,1)
+ assert.equal(g.revive(patient.slot),true)
+ g.select(worker)
+ g.action('barricade')
+ g.select(medic)
+ for(let frame=0;frame<200;frame++){
+  g.tick(dt,{},{3:{x:-1}})
+  if(patient.down)assert.equal(patient.turn,1)
+ }
+ assert.ok(g.waves.breakLeft>0)
+ assert.equal(patient.hp,35)
+ assert.equal(patient.eliminated,0)
+ assert.equal(medic.vaccine,0)
+ assert.equal(g.traps[0].reinforcements,1)
+ assert.equal(worker.wood,0)
+ assert.ok(scout.x<-7)
+})
+
+test('gunfire and the perimeter patrol cannot summon enemies during the break',()=>{
+ const events=[],g=field(events)
+ g.t=WAVE_SECONDS-dt;g.tick(dt)
+ const p=g.p
+ Object.assign(p,{x:20,z:3,hide:{x:20,z:3,age:12,next:12,visits:0}})
+ g.action('swap','pistol')
+ g.action('attack',Math.PI)
+ step(g,WAVE_BREAK*60-1)
+ assert.equal(p.ammo,6)
+ assert.equal(g.waves.breakLeft,1)
+ assert.equal(g.enemies.length,0)
+ assert.deepEqual(events.filter(e=>['roar','surge'].includes(e.type)),[])
+})
+
+test('breaks interrupt old bites and elite attacks and replenish depleted sites quietly',()=>{
  const events=[],g=field(events)
  const p=g.p
  g.t=30-dt
@@ -119,7 +210,7 @@ test('new waves interrupt old bites and elite attacks and replenish depleted sit
  const acid=g.spawn('spitter',p.x+1,p.z+1)
  Object.assign(acid,{cast:.001,aimX:p.x,aimZ:p.z})
  events.length=0
- step(g,210)
+ step(g,WAVE_BREAK*60+WAVE_CALM*60)
  assert.ok(g.waves.calm>0)
  assert.equal(g.waves.cleared,1)
  assert.equal(g.waves.score,500)
@@ -161,7 +252,7 @@ test('the first surge sends separate approaches while keeping eight metres from 
  for(let seed=1;seed<=12;seed++){
   const g=start([],seed)
   g.joinSquad([0,1,2,3])
-  g.startWaves()
+  for(const m of g.squad)if(m.slot)m.cpu=true
   for(const [i,m] of g.squad.entries())Object.assign(m,{x:i*.1,z:4,cpu:i!==0})
   const directions=new Set()
   g.enemies.push=function(e){
@@ -176,7 +267,7 @@ test('the first surge sends separate approaches while keeping eight metres from 
  }
 })
 
-test('training continues beyond 600s, accelerating each wave and recycling the boss pool',()=>{
+test('CPU teams continue beyond 600s, accelerating each wave and recycling the boss pool',()=>{
  const events=[],g=field(events)
  let lastPressure=-1
  const bosses=[],bursts=[]
@@ -184,10 +275,11 @@ test('training continues beyond 600s, accelerating each wave and recycling the b
   events.length=0
   const special=new Set()
   let groups=0,total=0,late=0
-  for(let frame=1;frame<=1800;frame++){
+  for(let frame=1;frame<=WAVE_CYCLE*60;frame++){
    g.fire=40
    g.tick(dt)
-   if(frame<1800)assert.equal(g.waves.number,wave)
+   if(frame<WAVE_CYCLE*60)assert.equal(g.waves.number,wave)
+   if(frame>=WAVE_SECONDS*60&&frame<WAVE_CYCLE*60)assert.ok(g.waves.breakLeft>0)
    if(!g.enemies.length)continue
    if(!groups)assert.equal(frame,210)
    groups++
@@ -222,7 +314,7 @@ test('training continues beyond 600s, accelerating each wave and recycling the b
 
 test('late waves respect the crowd cap and do not replace a living boss',()=>{
  const g=field()
- g.t=30*99
+ g.t=WAVE_CYCLE*99
  const boss=g.spawn('guard',12,2)
  for(let i=0;i<59;i++)g.spawn('walker',i%10-5,-12-Math.floor(i/10))
  step(g,211)
@@ -233,7 +325,7 @@ test('late waves respect the crowd cap and do not replace a living boss',()=>{
 test('both weapons drop more often on higher waves, and a real pickup equips each',()=>{
  function trial(n){
   const g=field(),found={}
-  g.t=(n-1)*30;g.tick(dt)
+  g.t=(n-1)*WAVE_CYCLE;g.tick(dt)
   for(let i=0;i<160;i++){
    g.enemies.length=g.items.length=0
    const p=g.p
@@ -285,25 +377,28 @@ test('restocking a full map evicts only stale combat drops',()=>{
  assert.ok(fieldItems.slice(1).every(i=>g.items.includes(i)))
 })
 
-test('the player can be rescued but an unrescued team cannot farm waves unattended',()=>{
+test('a CPU can revive a survivor and keep playing after the last human turns, until full wipe',()=>{
  const g=field(),[me,bot]=g.squad
  Object.assign(me,{hp:0,down:1,turn:6})
  bot.vaccine=1
  g.select(bot)
  assert.ok(g.revive(0))
  step(g,179)
- assert.ok(g.waves.rescueLeft>9)
+ assert.ok(me.rescue>.98)
+ assert.equal(me.hp,0)
  g.tick(dt)
  assert.equal(me.hp,35)
- assert.equal(g.waves.rescueLeft,null)
- Object.assign(me,{hp:0,down:1,turn:0})
- for(let i=0;i<719;i++){g.enemies.length=0;g.tick(dt)}
+ assert.equal(bot.vaccine,0)
+ Object.assign(me,{hp:0,down:1,turn:6})
+ for(let i=0;i<WAVE_CYCLE*60;i++){g.enemies.length=0;g.tick(dt)}
+ assert.equal(me.eliminated,1)
  assert.equal(g.result,'')
+ assert.equal(g.waves.cleared,1)
+ assert.equal(g.waves.number,2)
+ for(const m of g.squad)if(m!==bot)m.hp=0
+ g.tick(dt)
+ assert.equal(g.result,'')
+ bot.hp=0
  g.tick(dt)
  assert.equal(g.result,'lose')
- assert.equal(g.waves.cleared,0)
- const wipe=field()
- for(const p of wipe.squad)p.hp=0
- wipe.tick(dt)
- assert.equal(wipe.result,'lose')
 })

@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,WAVE_SECONDS,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_CYCLE,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
 const dt=1/60
 
 function field(size,seed=502){
@@ -32,10 +32,11 @@ test('solo keeps 42 arrivals and all first-night scripted rushes',()=>{
 
 test('the opening scouts give way to a double assault plus reinforcements in the last ten seconds',()=>{
  for(const size of [2,3,4]){
-  const waves=night(size,3*WAVE_SECONDS)
+  const waves=night(size,3*WAVE_CYCLE)
   for(let i=0;i<3;i++){
-   const start=i*WAVE_SECONDS*60
+   const start=i*WAVE_CYCLE*60
    const groups=waves.filter(w=>w.frame>start&&w.frame<start+WAVE_SECONDS*60)
+   assert.equal(waves.filter(w=>w.frame>=start+WAVE_SECONDS*60&&w.frame<=start+WAVE_CYCLE*60).length,0)
    const early=groups.filter(w=>w.frame<start+SURGE_AT*60)
    const late=groups.slice(early.length)
    assert.deepEqual(early.map(w=>w.frame-start),[WAVE_CALM*60,13*60])
@@ -50,13 +51,14 @@ test('the opening scouts give way to a double assault plus reinforcements in the
 })
 
 test('team waves continue past three and six minutes with increasing frequency',()=>{
- const waves=night(2,2*DAY+60)
- const minute=start=>waves.filter(w=>w.frame>start*60&&w.frame<=(start+60)*60)
- const opening=minute(0),middle=minute(DAY),late=minute(2*DAY)
+ const waves=night(2,12*WAVE_CYCLE)
+ // Compare complete cycles to avoid counting an extra burst in one interval.
+ const pair=start=>waves.filter(w=>w.frame>start*WAVE_CYCLE*60&&w.frame<=(start+2)*WAVE_CYCLE*60)
+ const opening=pair(0),middle=pair(5),late=pair(10)
  assert.ok(middle.length>opening.length,`wave counts: ${opening.length} then ${middle.length}`)
  assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
  for(const wave of [...middle,...late]){
-  if(wave.frame%(WAVE_SECONDS*60)===SURGE_AT*60)assert.ok(wave.kinds.length>=4)
+  if(wave.frame%(WAVE_CYCLE*60)===SURGE_AT*60)assert.ok(wave.kinds.length>=4)
   else assert.equal(wave.kinds.length,wave.pack?3:2)
  }
 })
@@ -79,7 +81,9 @@ test('late joins and disconnects resize the next wave, while a downed teammate s
  g.squad=g.squad.filter(m=>m.slot!==1)
  wave(38,2)
  g.squad=g.squad.filter(m=>m.slot===0)
- wave(49,1)
+ wave(44,0) // break at t=35 after joining
+ wave(49,0) // WAVE 2 starts with its own calm
+ wave(53,1)
 })
 
 test('normal waves fill only the remaining slots up to 15 per member and never cull on disconnect',()=>{

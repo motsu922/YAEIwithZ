@@ -96,10 +96,8 @@ async function main(){
    assert(await page.innerText('#teamList'))
    assert(await page.isHidden('#teamEditor'))
    assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
-   await page.click('#teamWaveTab')
-   await page.waitForSelector('#teamRefresh:enabled')
-   assert.equal(await page.getAttribute('#teamWaveTab','aria-pressed'),'true')
-   assert.equal(await page.locator('.teamRow').count(),0)
+   assert.equal(await page.locator('#teamTabs button').count(),2)
+   assert(await page.isHidden('#teamSeason'))
    assert.match(await page.innerText('#teamDetail'),/500/)
    if(code==='ja')assert.equal(await page.innerText('#teamTitle'),'co-opランキング')
    assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
@@ -233,40 +231,44 @@ async function main(){
    localStorage.getItem('yaeiwithz.v1.cpuwave.'+id),JSON.parse(localStorage.getItem('yaeiwithz.v1.teamwave.'+id)).pending],second),[5,3,2,[],null,false])
   await page.click('#teamClose')
   await page.click('#ranking header button')
-  // An interrupted waiting run can be committed silently before actual co-op starts.
-  // A partial WAVE grants no completion bonus. Use duplicate IDs across all three boards.
-  await page.evaluate(([first,second])=>{
-   const valid={id:first,waves:0,kills:7,score:700}
+  // Waiting uses the same CPU leaderboard. A partial wave grants no completion bonus.
+  const local='d'.repeat(32),waiting='e'.repeat(32)
+  await page.evaluate(id=>{
+   const valid={id,waves:0,kills:7,score:700,size:4,cpu:3}
    for(const fields of [
     {score:701},{waves:1.5,score:1450},{waves:-1,score:200},{kills:-1,score:-100},
     {kills:481,score:48100},{waves:2,kills:1441,score:145100},
-    {kills:'7'},{size:4},{cleared:1},{seconds:30},{cpu:3},{id:'bad'}
-   ])ZTeamRank.recordWave({...valid,...fields})
-   ZTeamRank.finish({...valid,id:second},true)
-   ZTeamRank.recordWave(valid)
-   ZTeamRank.recordWave(valid)
-  },[first,second])
+    {kills:'7'},{size:3},{cleared:1},{seconds:30},{cpu:2},{id:'bad'}
+   ])ZTeamRank.recordCpu({...valid,...fields})
+   const legacy={id,waves:0,kills:7,score:700}
+   ZTeamRank.finish(legacy,true)
+   ZTeamRank.recordCpu(legacy)
+   ZTeamRank.recordCpu(valid)
+   ZTeamRank.recordCpu(valid)
+  },local)
   await page.waitForFunction(()=>service.creates===6)
   assert(await page.isHidden('#squadRanking'))
   assert(await page.isHidden('#teamRanking'))
   await page.evaluate(id=>{
    service.offline=true
-   ZTeamRank.recordWave({id,waves:12,kills:67,score:12700})
-   ZTeamRank.openWaves()
-  },second)
+   ZTeamRank.recordCpu({id,waves:12,kills:67,score:12700,size:4,cpu:3})
+   ZTeamRank.openCpu()
+  },waiting)
   await page.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('接続'))
-  assert.equal(await page.getAttribute('#teamWaveTab','aria-pressed'),'true')
+  assert.equal(await page.getAttribute('#teamCpuTab','aria-pressed'),'true')
   await page.click('#teamHumanTab')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
   await page.evaluate(()=>{service.offline=false;dispatchEvent(new Event('online'))})
   await page.waitForFunction(()=>service.creates===7)
-  await page.click('#teamWaveTab')
+  await page.click('#teamCpuTab')
   await page.waitForSelector('#teamName:enabled')
-  assert.equal(await page.locator('#teamPick option').count(),2)
-  assert.equal(await page.inputValue('#teamPick'),second)
-  assert.deepEqual(await page.locator('.teamRow.mine span').allTextContents(),['1','Z-BBBBBB','12','67','12,700'])
-  assert.deepEqual(await page.locator('.teamRow:last-child span').allTextContents(),['2','Z-AAAAAA','0','7','700'])
+  assert.equal(await page.locator('#teamPick option').count(),4)
+  assert.equal(await page.inputValue('#teamPick'),waiting)
+  assert.deepEqual(await page.locator('.teamRow.mine span').allTextContents(),['1','Z-EEEEEE','1+3','67','12','12,700'])
+  assert.deepEqual(await page.locator('.teamRow:last-child span').allTextContents(),['4','Z-DDDDDD','1+3','7','0','700'])
+  assert(await page.isHidden('#teamSeason'))
+  assert(await page.evaluate(()=>!Object.keys(service.docs).some(k=>k.includes('/zWave'))))
   assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
   await page.fill('#teamName','焚き火')
   await page.click('#teamSave')
@@ -275,28 +277,31 @@ async function main(){
   await page.click('#teamRemove')
   await page.click('#teamRemove')
   await page.waitForSelector('#teamName:enabled')
-  assert.equal(await page.inputValue('#teamPick'),first)
-  await page.click('#teamCpuTab')
-  await page.waitForSelector('#teamName:enabled')
-  assert.equal(await page.locator('#teamPick option').count(),2)
+  assert.equal(await page.inputValue('#teamPick'),local)
+  assert.equal(await page.locator('#teamPick option').count(),3)
   assert.deepEqual(await page.evaluate(id=>[service.creates,service.edits,service.removed,service.errors,
-   localStorage.getItem('yaeiwithz.v1.wave.'+id),JSON.parse(localStorage.getItem('yaeiwithz.v1.teamwave.'+id)).pending],second),[7,4,3,[],null,false])
+   localStorage.getItem('yaeiwithz.v1.cpuwave.'+id)],waiting),[7,4,3,[],null])
   await page.click('#teamClose')
-  // Reopen with the old local keys, including one pending rescue. Keep
-  // the exact same IDs as the new records to exercise cross-board isolation.
+  // Pending rescues and practice runs still retry on their original boards.
+  // Use the same IDs as the new records to exercise cross-board isolation.
   const archived=await page.evaluate(([a,b])=>{
    const old={seconds:600,kills:6,cleared:1,score:9100,size:4,isHost:true,time:1}
    localStorage.setItem('yaeiwithz.v1.cpu.'+a,JSON.stringify({...old,id:a,pending:true,cpu:2}))
    localStorage.setItem('yaeiwithz.v1.team.'+b,JSON.stringify({...old,id:b,pending:false}))
+   const training={waves:12,kills:67,score:12700,isHost:true,time:1}
+   localStorage.setItem('yaeiwithz.v1.wave.'+a,JSON.stringify({...training,id:a,pending:true}))
+   localStorage.setItem('yaeiwithz.v1.wave.'+b,JSON.stringify({...training,id:b,pending:false,time:2}))
    return service.docs
   },[first,second])
   await page.reload()
   await page.evaluate(mock)
-  await page.waitForFunction(()=>service.creates===1)
+  await page.waitForFunction(()=>service.creates===2)
   await page.evaluate(([docs,b])=>{
    Object.assign(service.docs,docs)
    const name='projects/yaei-wild-camp-922/databases/(default)/documents/zTeamScores/'+b
    service.docs[name]={name,fields:{seconds:{integerValue:600},cleared:{integerValue:1},kills:{integerValue:6},size:{integerValue:4},score:{integerValue:9100}}}
+   const practice='projects/yaei-wild-camp-922/databases/(default)/documents/zWaveScores/'+b
+   service.docs[practice]={name:practice,fields:{waves:{integerValue:12},kills:{integerValue:67},score:{integerValue:12700},nickname:{stringValue:'旧記録'}}}
    document.querySelector('#ranking').showModal()
   },[archived,second])
   await page.click('#teamOpen')
@@ -305,7 +310,6 @@ async function main(){
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'0')
   await page.selectOption('#teamSeason','legacy')
   await page.waitForSelector('#teamName:enabled')
-  assert(await page.isHidden('#teamWaveTab'))
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'10:00')
   await page.fill('#teamName','昔の記録')
   await page.click('#teamSave')
@@ -320,14 +324,36 @@ async function main(){
   assert.equal(await page.locator('.teamRow').count(),0)
   await page.selectOption('#teamSeason','waves')
   await page.waitForSelector('#teamName:enabled')
-  assert.equal(await page.locator('.teamRow:not(.teamColumns)').count(),2)
+  assert.equal(await page.locator('.teamRow:not(.teamColumns)').count(),3)
+  await page.selectOption('#teamSeason','practice')
+  await page.waitForSelector('#teamName:enabled')
+  assert(await page.isHidden('#teamTabs'))
+  assert.equal(await page.inputValue('#teamName'),'旧記録')
+  assert.equal(await page.inputValue('#teamPick'),second)
+  assert.equal(await page.locator('#teamPick option').count(),2)
+  await page.fill('#teamName','旧記録 2')
+  await page.click('#teamSave')
+  await page.waitForSelector('#teamName:enabled')
+  assert.match(await page.innerText('.teamRow.mine'),/旧記録 2/)
+  await page.click('#teamRemove')
+  await page.click('#teamRemove')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.inputValue('#teamPick'),first)
+  assert.deepEqual(await page.locator('.teamRow.mine span').allTextContents(),['1','Z-AAAAAA','12','67','12,700'])
+  await page.click('#teamRemove')
+  await page.click('#teamRemove')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.locator('#teamSeason option[value=practice]').count(),0)
+  assert.equal(await page.inputValue('#teamSeason'),'waves')
+  assert.equal(await page.getAttribute('#teamCpuTab','aria-pressed'),'true')
+  assert.equal(await page.locator('.teamRow:not(.teamColumns)').count(),3)
   await page.click('#teamHumanTab')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.inputValue('#teamName'),'')
   assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
-  assert.deepEqual(await page.evaluate(()=>[service.creates,service.edits,service.removed,service.errors]),[1,1,1,[]])
+  assert.deepEqual(await page.evaluate(()=>[service.creates,service.edits,service.removed,service.errors]),[2,2,3,[]])
   assert.deepEqual(errors,[])
-  console.log(wk?'WebKit':'Edge','OK: seven languages, one host post, read-only guests, 25+, team/CPU/training WAVE isolation and legacy rescue owner edits, 1+3/2+2/3+1, offline retry, completed waves, names, removal, solo scores untouched')
+  console.log(wk?'WebKit':'Edge','OK: seven languages, one host post, read-only guests, 25+, shared CPU board including waiting, legacy practice and rescue owner edits, 1+3/2+2/3+1, offline retry, completed waves, names, removal, solo scores untouched')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

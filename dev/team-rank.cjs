@@ -79,9 +79,37 @@ async function main(){
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',r=>r.request().url()===url?r.fulfill({contentType:'text/html',body:fixture}):r.abort())
   await page.goto(url)
+  await page.evaluate(()=>{window.ZAssets={};ZTeamRank.init();delete window.ZAssets})
+  assert.equal(await page.locator('#teamTitleOpen,#teamRanking').count(),0,'No online ranking entry in standalone mode')
   await page.evaluate(mock)
   for(const code of ['en','ko','zh','es','pt','th','ja']){
    await page.selectOption('#language',code)
+   // The title opens the board directly, with neither the lobby nor the solo board behind it.
+   for(const [width,height] of [[320,480],[568,320]]){
+    await page.setViewportSize({width,height})
+    assert(await page.evaluate(()=>{
+     const links=[...document.querySelectorAll('#intro .campLinks > *')]
+     return links.length===3&&links[1].id==='teamTitleOpen'&&links.every(el=>{
+      const r=el.getBoundingClientRect()
+      return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1&&r.height>=44&&
+       el.scrollWidth<=el.clientWidth+1&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+     })
+    }),code+' title links at '+width+'×'+height)
+   }
+   await page.tap('#teamTitleOpen')
+   await page.waitForSelector('.teamRow:nth-child(26)')
+   assert.equal(await page.innerText('#teamTitleOpen span'),await page.innerText('#teamTitle'))
+   assert.equal(await page.getAttribute('#teamHumanTab','aria-pressed'),'true')
+   assert.equal(await page.locator('dialog[open]').count(),1)
+   await page.tap('#teamCpuTab')
+   await page.waitForSelector('#teamRefresh:enabled')
+   assert.equal(await page.getAttribute('#teamCpuTab','aria-pressed'),'true')
+   if(code==='en')await page.keyboard.press('Escape')
+   else await page.tap('#teamClose')
+   await page.waitForSelector('#teamRanking',{state:'hidden'})
+   assert.equal(await page.locator('dialog[open]').count(),0)
+   assert(await page.isVisible('#intro #teamTitleOpen'))
+   await page.setViewportSize({width:320,height:568})
    await page.evaluate(()=>document.querySelector('#ranking').showModal())
    await page.click('#teamOpen')
    await page.waitForSelector('.teamRow:nth-child(26)')

@@ -94,11 +94,14 @@ test('a flash cancels a cover strike and requires a full new windup after recove
  assert.equal(piece.hp,piece.max-12)
 })
 
-test('an infected crosses a burning fire ring instead of attacking it or getting pinned',()=>{
+test('an infected attacks a burning ring, then crosses the extinguished hearth without a breach',()=>{
  const {g,events}=camp({fireZ:0,spawnZ:-2.7})
  const e=g.spawn('walker',0,2)
+ until(g,()=>!g.fire,600)
+ assert.equal(events.filter(o=>o.type==='fireHit').length,3)
+ assert.ok(e.z>0)
  until(g,()=>e.z<-.6)
- assert.ok(g.fire>0&&Math.abs(e.x)<.01)
+ assert.ok(Math.abs(e.x)<.01)
  assert.ok(!g.breakables.some(b=>b.kind==='fire'))
  assert.ok(!events.some(o=>o.type==='wallHit'||o.type==='breach'))
 })

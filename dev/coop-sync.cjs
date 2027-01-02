@@ -8,10 +8,10 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false}={}){
  let now=1000
  function peer(slot){
-  const p={out:[],notices:0,howls:[],surges:0},listeners={}
+  const p={out:[],notices:0,howls:[],surges:0,fireHits:[],signals:[]},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
@@ -25,11 +25,14 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
   const ZTeamRank={init(){},recordCpu(row){(p.practice??=[]).push({...row})},finish(record,submit){p.record=record;p.submit=submit}}
   const ZCoopNet={async open({onMessage,onPeers,onClose}){
    p.disconnect=()=>onClose('network')
-   p.join=()=>onPeers([0,1])
+   p.join=(ids=[0,1])=>onPeers(ids)
    p.dropGuest=()=>onPeers([0])
-   p.receive=data=>onMessage(1-slot,data)
+   p.receive=(data,from=1-slot)=>onMessage(from,data)
    return {slot,lock(){},close(){},send(to,data){
+    if(p.otherSeats&&to>1){p.otherSeats.push([to,JSON.parse(JSON.stringify(data))]);return true}
     assert.equal(to,1-slot)
+    if(p.blockStates&&data.type==='state')return false
+    if(p.blockSignals&&data.type==='signal')return false
     p.out.push(JSON.parse(JSON.stringify(data)))
     return true
    }}
@@ -40,11 +43,16 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
   p.engine=controller.init({view:{obstacles:[]},standardize:()=>false,
+   onSignal:(slot,kind)=>p.signals.push([slot,kind]),
    emit(e){
     if(e.type==='restock')p.notices++
+    if(e.type==='fireHit')p.fireHits.push([e.x,e.y,e.z,e.damage,e.slot])
     if(e.type==='surge')p.surges++
     if(e.type.startsWith('howler'))p.howls.push(e.type)
-   },notify(key){p.notice=key},standby(){},begin(game){p.game=game}})
+   },notify(key){p.notice=key},standby(){},begin(game){
+    if(preparing&&!slot)game.prepare()
+    p.game=game
+   }})
   return p
  }
  const host=peer(0),guest=peer(1)
@@ -85,6 +93,146 @@ function combat(g){
  g.tick(1/60)
  g.enemies.length=0
 }
+
+test('quick calls use the host echo, stay off the action queue and cool down per speaker during frozen prep',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ step(4)
+ for(const side of [host,guest]){
+  assert.equal(side.api.canSignal(),true)
+  assert.equal(side.engine.signalReadyIn(),0)
+  for(const invalid of [null,{},['help'],'Help','text','ammo ','<script>','constructor']){
+   assert.equal(side.api.signal(invalid),false)
+  }
+ }
+ assert.equal(guest.api.signal('help'),true)
+ assert.deepEqual(guest.out,[{type:'signal',kind:'help'}])
+ assert.deepEqual(guest.signals,[])
+ assert.ok(Math.abs(guest.api.signalReadyIn()-1.5)<.001)
+ assert.equal(host.engine.signal('rally'),true)
+ assert.equal(host.api.signal('ok'),false)
+ assert.equal(guest.engine.signal('thanks'),false)
+ step(10)
+ for(const p of [host,guest]){
+  assert.deepEqual(p.signals,[[0,'rally'],[1,'help']])
+  assert.equal(p.game.t,0)
+  assert.ok(p.api.signalReadyIn()>1)
+ }
+ step(82)
+ for(const [a,b] of [['fire','ammo'],['thanks','ok']]){
+  assert.equal(host.api.signal(a),true)
+  assert.equal(guest.engine.signal(b),true)
+  step(92)
+  assert.deepEqual(host.signals.slice(-2),[[0,a],[1,b]])
+  assert.deepEqual(guest.signals,host.signals)
+ }
+})
+
+test('the host strips impersonation and arbitrary data, rate limits raw packets and relays to all seats',async()=>{
+ const {host,guest,step}=await pair({train:true})
+ host.otherSeats=[]
+ host.join([0,1,2,3]);guest.join([0,1,2,3])
+ host.api.start()
+ step(2)
+ host.otherSeats.length=0
+ for(const kind of [undefined,null,0,'FREE TEXT',['ok'],'__proto__'])host.receive({type:'signal',kind},3)
+ for(let i=0;i<50;i++)host.receive({type:'signal',kind:'ammo',slot:0,text:'FREE TEXT'},3)
+ host.receive({type:'signal',kind:'ok',slot:3},2)
+ step(2)
+ assert.deepEqual(host.signals,[[3,'ammo'],[2,'ok']])
+ assert.deepEqual(guest.signals,host.signals)
+ const packets=host.otherSeats.filter(([,data])=>data.type==='signal')
+ for(const to of [2,3])assert.deepEqual(packets.filter(([seat])=>seat===to).map(([,msg])=>msg),[
+  {type:'signal',slot:3,kind:'ammo'},{type:'signal',slot:2,kind:'ok'}
+ ])
+ guest.receive({type:'signal',kind:'fire',slot:2},3)
+ guest.receive({type:'signal',kind:'bad',slot:1})
+ guest.receive({type:'signal',kind:'fire',slot:4})
+ assert.deepEqual(guest.signals,host.signals)
+ for(let i=0;i<20;i++)guest.receive({type:'signal',kind:'rally',slot:0})
+ assert.deepEqual(guest.signals,[[3,'ammo'],[2,'ok'],[0,'rally']])
+})
+
+test('only connected human players signal, including a casualty but never their spectator camera',async()=>{
+ for(const slot of [0,1]){
+  const {host,guest,step}=await pair({cpu:true,preparing:true})
+  const sender=[host,guest][slot]
+  step(5)
+  Object.assign(host.game.squad[slot],{hp:0,turn:6,down:1})
+  step(4)
+  assert.notEqual(sender.game.p.slot,slot)
+  assert.ok(sender.api.signal('help'))
+  step(93)
+  assert.deepEqual(host.signals,[[slot,'help']])
+  assert.deepEqual(guest.signals,host.signals)
+  host.game.squad[slot].eliminated=1
+  step(4)
+  assert.equal(sender.api.canSignal(),false)
+  assert.equal(sender.api.signal('ok'),false)
+  if(slot)host.receive({type:'signal',kind:'ok'})
+  assert.equal(host.signals.length,1)
+ }
+ const {host,guest,step}=await pair({cpu:true})
+ step(5)
+ host.dropGuest()
+ assert.ok(host.game.squad.some(m=>m.cpu))
+ assert.equal(host.api.signal('thanks'),false)
+ host.receive({type:'signal',kind:'help'})
+ assert.deepEqual(host.signals,[])
+ guest.receive({type:'signal',kind:'fire',slot:3})
+ assert.deepEqual(guest.signals,[])
+})
+
+test('signals are disabled in a lobby and a local CPU practice game even when another human is waiting',async()=>{
+ const {host,guest}=await pair({train:true})
+ for(const p of [host,guest]){
+  assert.equal(p.api.canSignal(),false)
+  assert.equal(p.api.signal('rally'),false)
+  p.api.train()
+  assert.equal(p.api.signal('rally'),false)
+  assert.equal(p.out.length,0)
+ }
+})
+
+test('transient congestion does not duplicate calls or make a rejected guest send consume cooldown',async()=>{
+ const {host,guest,step}=await pair()
+ step(5)
+ guest.blockSignals=true
+ assert.equal(guest.api.signal('fire'),false)
+ assert.equal(guest.api.signalReadyIn(),0)
+ guest.blockSignals=false
+ assert.ok(guest.api.signal('fire'))
+ host.blockSignals=true
+ step(10)
+ assert.deepEqual(host.signals,[[1,'fire']])
+ assert.deepEqual(guest.signals,[])
+ host.blockSignals=false
+ step(12)
+ assert.deepEqual(guest.signals,host.signals)
+ assert.equal(host.signals.length,1)
+ host.blockSignals=true
+ assert.ok(host.api.signal('thanks'))
+ step(190)
+ host.blockSignals=false
+ step(8)
+ assert.deepEqual(guest.signals,[[1,'fire']])
+})
+
+test('the host shares opening prep without advancing WAVE 1 and clears it at the start',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ assert.equal(guest.game.prepLeft,10)
+ step(300)
+ for(const {game} of [host,guest]){
+  assert.ok(Math.abs(game.prepLeft-5)<.1)
+  assert.equal(game.t,0)
+  assert.equal(game.waves.calm,ZGame.WAVE_CALM)
+ }
+ step(312)
+ for(const {game} of [host,guest]){
+  assert.equal(game.prepLeft,0)
+  assert.ok(game.t>0&&game.t<.3)
+  assert.ok(game.waves.calm>3)
+ }
+})
 
 test('each waiting player can train locally while the real game stays in the lobby',async()=>{
  const {host,guest,step}=await pair({train:true})
@@ -189,6 +337,53 @@ test('CPU orders go to one or all, and follow the sender on both screens',async(
  checkOrders(auto,auto)
 })
 
+test('break duties and combat roles are independent, targetable and cleared on both screens',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(12)
+ function checkTasks(a,b){
+  for(const {game} of [host,guest]){
+   assert.deepEqual(Array.from(game.squad.filter(m=>m.cpu),m=>[m.duty,m.order,m.commander]),[a,b])
+   assert.ok(game.squad.every(m=>m.cpu||m.duty===undefined))
+  }
+ }
+ const idle=['none','auto',null]
+ checkTasks(idle,idle)
+ assert.ok(host.api.order(2,'follow'))
+ assert.ok(guest.api.order(-1,'trap'))
+ assert.equal(host.game.squad[2].duty,'none')
+ step(6)
+ checkTasks(['trap','follow',0],['trap','auto',null])
+ assert.ok(host.api.order(3,'barricade'))
+ assert.ok(guest.api.order(-1,'gather'))
+ step(6)
+ checkTasks(['trap','gather',1],['barricade','gather',1])
+ assert.ok(guest.api.order(2,'dutyOff'))
+ assert.ok(guest.api.order(3,'auto'))
+ step(6)
+ checkTasks(['none','gather',1],['barricade','auto',null])
+ assert.ok(host.api.order(-1,'dutyOff'))
+ step(6)
+ checkTasks(['none','gather',1],idle)
+})
+
+test('waiting-room construction orders belong only to their local CPU run',async()=>{
+ const {host,guest,step}=await pair({train:true})
+ host.api.train();guest.api.train()
+ assert.ok(guest.api.order(-1,'barricade'))
+ assert.ok(guest.api.order(3,'trap'))
+ assert.ok(guest.api.order(2,'follow'))
+ step(6)
+ const tasks=peer=>peer.game.squad.filter(m=>m.cpu).map(m=>m.duty)
+ assert.deepEqual(tasks(guest),['barricade','barricade','trap'])
+ assert.deepEqual(tasks(host),['none','none','none'])
+ assert.equal(guest.out.length,0)
+ assert.equal(guest.api.order(0,'trap'),false)
+ guest.disconnect()
+ assert.deepEqual(tasks(guest),['barricade','barricade','trap'])
+ assert.ok(guest.api.order(-1,'dutyOff'))
+ assert.deepEqual(tasks(guest),['none','none','none'])
+})
+
 test('remote orders cannot drive a human, impersonate another commander or replay an old order',async()=>{
  const {host,guest,step}=await pair({cpu:true})
  step(12)
@@ -198,10 +393,19 @@ test('remote orders cannot drive a human, impersonate another commander or repla
  send([[1,'order',2,'guard'],[2,'order',2,'bad'],[3,'order',0,'guard'],[4,'order',null,'follow']])
  assert.equal(host.game.squad[2].order,'gather')
  assert.equal(host.game.squad[0].order,undefined)
+ send([[5,'order',2,'trap'],[5,'order',2,'dutyOff'],[6,'order',1,'barricade'],[7,'order',0,'trap']])
+ assert.equal(host.game.squad[2].duty,'trap')
+ assert.equal(host.game.squad[2].order,'gather')
+ assert.equal(host.game.squad[0].duty,undefined)
+ assert.equal(host.game.squad[1].duty,undefined)
  for(const p of [host,guest]){
   assert.equal(p.api.order(1,'guard'),false)
   assert.equal(p.api.order(-1,'bad'),false)
   assert.equal(p.api.order('2','follow'),false)
+  assert.equal(p.api.order(0,'trap'),false)
+  assert.equal(p.api.order('2','barricade'),false)
+  assert.equal(p.api.order(-1,'none'),false)
+  assert.equal(p.api.order(-1,'cook'),false)
  }
  for(const p of await pair().then(({host,guest})=>[host,guest]))assert.equal(p.api.order(-1,'guard'),false)
 })
@@ -212,6 +416,7 @@ test('follow and gathering end when the sender falls or leaves, fire duty stays,
   step(10)
   guest.api.order(2,gone==='exit'?'follow':'gather')
   guest.api.order(3,'guard')
+  guest.api.order(-1,'trap')
   step(6)
   const [,human,escort,sentry]=host.game.squad
   assert.equal(escort.commander,1)
@@ -221,13 +426,19 @@ test('follow and gathering end when the sender falls or leaves, fire duty stays,
    Object.assign(human,{hp:0,down:1})
    step(6)
    assert.equal(guest.api.order(3,'follow'),false)
-   host.receive({type:'input',commands:[[10,'order',3,'follow']]})
+   host.receive({type:'input',commands:[[10,'order',3,'follow'],[11,'order',-1,'dutyOff']]})
    assert.equal(guest.game.squad[2].order,'auto')
   }
   assert.deepEqual([escort.order,escort.commander,sentry.order,sentry.commander],['auto',null,'guard',null])
+  assert.equal(escort.duty,'trap')
+  assert.equal(sentry.duty,'trap')
   Object.assign(sentry,{hp:0,down:1})
   step(3)
   assert.equal(host.api.order(3,'guard'),false)
+  assert.equal(host.api.order(3,'dutyOff'),false)
+  assert.ok(host.api.order(-1,'barricade'))
+  assert.equal(escort.duty,'barricade')
+  assert.equal(sentry.duty,'trap')
   assert.ok(host.api.order(-1,'guard'))
   assert.equal(sentry.order,'auto')
   assert.equal(escort.order,'guard')
@@ -240,6 +451,8 @@ test('both peers ignore CPU commands while an invite is paused',async()=>{
  guest.hide(true);step(8,null)
  assert.equal(host.api.order(-1,'follow'),false)
  assert.equal(guest.api.order(-1,'gather'),false)
+ assert.equal(host.api.order(-1,'trap'),false)
+ assert.equal(guest.api.order(-1,'barricade'),false)
  guest.hide(false);step(30)
  assert.ok(host.api.order(2,'guard'))
  step(4)
@@ -309,6 +522,8 @@ test('CPU fills nonconsecutive vacancies up to four and never waits for a bot ac
   if(seats.length===4){assert.equal(world,undefined);continue}
   assert.equal(world.squad.length,4)
   assert.ok(world.squad.every(m=>!!m.cpu===!seats.includes(m.slot)))
+  assert.ok(api.order(-1,'barricade'))
+  assert.ok(world.squad.every(m=>m.cpu?m.duty==='barricade':m.duty===undefined))
   assert.ok(sent.every(({to})=>to&&seats.includes(to)))
   if(seats.length>1){
    // Drop all remote humans while waiting for their very first input frame.
@@ -504,6 +719,62 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
    assert.ok(['ammo','kit','cache'].includes(drops[0]))
    assert.deepEqual(drops,Array.from(g.items.slice(before),i=>i.kind))
   }
+ }
+})
+
+test('a guest sees assigned CPU construction, including continued barricade reinforcement',async()=>{
+ for(const key of ['trap','barricade']){
+  const {host,guest,step}=await pair({cpu:true})
+  step(12)
+  assert.ok(guest.api.order(2,key))
+  step(18)
+  const g=host.game,worker=g.squad[2]
+  assert.equal(worker.duty,key)
+  assert.ok(!worker.holding)
+  for(const m of g.squad)Object.assign(m,{x:4+m.slot*2,z:5})
+  Object.assign(worker,{x:-2,z:5,a:0,wood:3})
+  g.t=ZGame.WAVE_SECONDS;g.fire=44
+  let sawBuild=false,sawReinforce=false
+  for(let frame=0;frame<600;frame+=3){
+   step(3)
+   const job=worker.holding,remote=guest.game.squad[2].holding
+   if(job?.key!==key)continue
+   assert.equal(remote.key,key)
+   assert.equal(remote.id,job.id)
+   assert.ok(Math.abs(remote.progress-job.progress)<.001)
+   assert.equal(!!remote.reinforcing,!!job.reinforcing)
+   if(remote.reinforcing)sawReinforce=true
+   else sawBuild=true
+  }
+  assert.ok(sawBuild)
+  assert.equal(sawReinforce,key==='barricade')
+  for(const world of [g,guest.game]){
+   assert.equal(world.squad[2].duty,key)
+   const site=world.traps.find(b=>b.kind===(key==='trap'?'stake':'barricade'))
+   assert.ok(site)
+   if(key==='barricade')assert.ok(site.reinforcements>=1)
+  }
+ }
+})
+
+test('guest cancellation during opening prep releases a CPU without spending wood',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true})
+ step(12)
+ const worker=host.game.squad[2]
+ Object.assign(worker,{x:-2,z:5,a:0,wood:3})
+ assert.ok(host.api.order(2,'guard'))
+ assert.ok(guest.api.order(2,'trap'))
+ step(30)
+ assert.equal(guest.game.squad[2].holding?.key,'trap')
+ assert.ok(guest.api.order(2,'dutyOff'))
+ step(12)
+ for(const {game} of [host,guest]){
+  const m=game.squad[2]
+  assert.equal(m.duty,'none')
+  assert.equal(m.order,'guard')
+  assert.equal(m.wood,3)
+  assert.ok(!m.holding)
+  assert.equal(game.traps.length,0)
  }
 })
 
@@ -889,6 +1160,35 @@ test('individual and team kill counts agree across both peers after a guest atta
  }
  assert.equal(host.self.kills,1)
  assert.equal(guest.self.kills,2)
+})
+
+test('a fire strike and its cleared windup reach both peers once after a congested snapshot',async()=>{
+ for(const closest of [0,1]){
+  const {host,guest,step}=await pair()
+  step(12)
+  const g=host.game,fire=g.fireplace
+  combat(g)
+  Object.assign(g.squad[closest],{x:-13,z:8})
+  Object.assign(g.squad[1-closest],{x:15,z:13})
+  g.fire=70
+  const enemy=g.spawn('walker',fire.x-1.1,fire.z)
+  step(6)
+  for(const world of [g,guest.game]){
+   const attacker=world.enemies.find(e=>e.id===enemy.id)
+   assert.ok(attacker.fireTarget&&attacker.windup>0&&!attacker.wallTarget)
+  }
+  host.blockStates=true
+  for(let frame=0;frame<120&&!host.fireHits.length;frame+=3)step(3)
+  assert.equal(host.fireHits.length,1)
+  assert.equal(host.fireHits[0][3],20)
+  assert.equal(guest.fireHits.length,0)
+  host.blockStates=false
+  step(12)
+  assert.deepEqual(guest.fireHits,host.fireHits)
+  assert.equal(guest.game.fire,g.fire)
+  assert.ok(g.fire>47&&g.fire<50)
+  assert.ok(!guest.game.enemies.find(e=>e.id===enemy.id).fireTarget)
+ }
 })
 
 test('fire goes out and can be relit for all peers even with team lanterns on',async()=>{

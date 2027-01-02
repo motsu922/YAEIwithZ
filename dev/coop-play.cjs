@@ -268,6 +268,63 @@ async function main(){
     document.body.dataset.mode==='play'&&window.live?.waves&&live.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
   }
+  async function quickSignals(host,guest){
+   stage='localized quick signals between two teammates'
+   const button='#squadSignal',panel='#squadSignals',feed='#squadMessages'
+   const inventory=()=>host.evaluate(()=>live.squad.map(m=>[m.weapon,m.ammo,m.grenade,m.kit,m.wood,m.lantern]))
+   await host.evaluate(()=>{for(const m of live.squad)m.inv=90})
+   const before=await inventory()
+   // Both mock seats share a storage origin but render independently.
+   await guest.selectOption('#language','en',{force:true})
+   assert.deepEqual(await Promise.all(pages.map(p=>p.evaluate(()=>ZLang.code))),['ja','en'])
+   await Promise.all(pages.map(p=>p.waitForSelector(button+':enabled')))
+   await host.tap(button)
+   await host.waitForSelector(panel)
+   const choices=await host.locator(panel+' [data-signal]:visible').evaluateAll(nodes=>nodes.map(b=>b.dataset.signal).sort())
+   assert.deepEqual(choices,['ammo','fire','help','ok','rally','thanks'])
+   assert.equal(await host.locator(panel+' :is(input,textarea,[contenteditable])').count(),0)
+   await shot(host,'signals')
+   await host.tap('#squadSignalsClose')
+   await host.waitForSelector(panel,{state:'hidden'})
+   for(const p of pages)assert.equal(await p.locator(feed+' [data-signal]').count(),0)
+   async function send(page,slot,kind,translations){
+    stage='quick signal P'+(slot+1)+' '+kind
+    if(page===guest)await page.keyboard.press('t')
+    else await page.tap(button)
+    await page.waitForSelector(panel)
+    const t=await page.evaluate(()=>live.t)
+    await page.waitForFunction(start=>live.t>start+.05,t)
+    await page.tap(panel+' [data-signal="'+kind+'"]')
+    await page.waitForSelector(panel,{state:'hidden'})
+    assert(await page.isDisabled(button),'The sender must observe the cooldown')
+    const message=feed+' [data-slot="'+slot+'"][data-signal="'+kind+'"]'
+    await Promise.all(pages.map(async(p,i)=>{
+     await p.waitForSelector(message,{timeout:6000})
+     const results=await p.locator(message).evaluateAll(nodes=>nodes.map(el=>({
+      text:el.textContent,passthrough:getComputedStyle(el).pointerEvents==='none',
+      active:document.body.dataset.mode==='play'&&!document.querySelector('dialog[open]')
+     })))
+     assert.equal(results.length,1,'Only one echo per player')
+     assert(results[0].text.includes('P'+(slot+1))&&results[0].text.includes(translations[i]),results[0].text)
+     assert(results[0].active&&results[0].passthrough,'Feedback must not intercept gameplay')
+     const pin=p.locator('#hud .signalPin',{hasText:'P'+(slot+1)})
+     if(i===slot)assert.equal(await pin.count(),0,'Do not mark the sender on their own screen')
+     else{
+      await pin.waitFor({state:'visible',timeout:3500})
+      assert.equal(await pin.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+     }
+    }))
+   }
+   await send(host,0,'help',['助けて','Help!'])
+   await send(guest,1,'thanks',['ありがとう','Thanks!'])
+   await shot(host,'signals-echo')
+   stage='quick signals fade and controls unlock'
+   await Promise.all(pages.map(async p=>{
+    await p.waitForSelector(feed+' [data-signal],#hud .signalPin',{state:'detached',timeout:6500})
+    await p.waitForSelector(button+':enabled')
+   }))
+   assert.deepEqual(await inventory(),before,'A signal tap must not use supplies or weapons')
+  }
   async function cpuOrders(host){
    const guest=pages[1],panel='#squadOrders'
    const tile=i=>'#squadStrip > span.cpu[data-slot="'+i+'"]'
@@ -285,14 +342,33 @@ async function main(){
     await page.waitForSelector(panel)
     assert.equal(await page.getAttribute(panel+' [data-target="'+slot+'"]','aria-pressed'),'true')
     assert.equal(await page.locator(panel+' [data-order]:visible').count(),4)
+    assert.equal(await page.locator(panel+' [data-duty]:visible').count(),3)
+    assert.equal(await page.locator(panel+' [data-duty][aria-pressed=true]').count(),1)
     assert(await page.evaluate(()=>{
      const el=document.querySelector('#squadOrders'),r=el.getBoundingClientRect()
      const clear=[...el.querySelectorAll('button:not([hidden])')].every(b=>{
       const {x,y,width,height}=b.getBoundingClientRect()
-      return b.contains(document.elementFromPoint(x+width/2,y+height/2))
+      return height>=44&&b.scrollWidth<=b.clientWidth+1&&b.scrollHeight<=b.clientHeight+1&&
+       b.contains(document.elementFromPoint(x+width/2,y+height/2))
      })
-     return clear&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&el.scrollWidth<=el.clientWidth+1
+     return clear&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&
+      el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1
     }),'The CPU menu should fit the phone viewport')
+   }
+   const selected=(p,key)=>p.getAttribute(panel+' [data-duty="'+key+'"]','aria-pressed')
+   async function duty(page,key,expected){
+    stage='CPU break task: '+key+' from '+(page===host?'host':'guest')
+    const before=await host.evaluate(()=>live.squad.map(m=>[m.order,m.commander]))
+    await page.tap(panel+' [data-duty="'+key+'"]')
+    await page.waitForSelector(panel,{state:'hidden'})
+    await Promise.all(pages.map(p=>p.waitForFunction(assignments=>live.squad.every(m=>{
+     if(!m.cpu)return !m.duty||m.duty==='none'
+     const el=document.querySelector('#squadStrip > span.cpu[data-slot="'+m.slot+'"]')
+     const duty=assignments[m.slot]||'none'
+     return m.duty===duty&&el?.dataset.duty===duty&&el.getAttribute('aria-label').includes('休憩中の作業')
+    }),expected)))
+    for(const p of pages)assert.deepEqual(await p.evaluate(()=>live.squad.map(m=>[m.order,m.commander])),before,
+     'A break task must preserve the combat order and its issuer')
    }
    async function issue(page,key,expected){
     stage='CPU order: '+key+' from '+(page===host?'host':'guest')
@@ -316,8 +392,23 @@ async function main(){
     await open(host,1)
     await shot(host,'cpu-orders')
     await issue(host,'follow',{1:'follow'})
+    await open(host,1)
+    assert.equal(await selected(host,'dutyOff'),'true')
+    await duty(host,'trap',{1:'trap'})
+    await open(host,1)
+    assert.equal(await selected(host,'trap'),'true')
+    await host.tap(panel+' [data-target="-1"]')
+    assert.equal(await selected(host,'trap'),'mixed')
+    await duty(host,'barricade',{1:'barricade',2:'barricade',3:'barricade'})
     await open(host,3)
+    assert.equal(await selected(host,'barricade'),'true')
     await issue(host,'gather',{1:'follow',3:'gather'})
+    await host.setViewportSize({width:568,height:320})
+    await open(host,3)
+    assert.equal(await selected(host,'barricade'),'true','Combat orders preserve the assigned break task')
+    await shot(host,'cpu-break-orders')
+    await host.tap(panel+' [data-target="-1"]')
+    await duty(host,'dutyOff',{})
     await host.setViewportSize({width:844,height:390})
     await open(host,2)
     await host.tap(panel+' [data-target="-1"]')
@@ -334,7 +425,15 @@ async function main(){
     await open(guest,2)
     await issue(guest,'follow',{2:'follow'})
     await open(host,2)
+    await duty(host,'trap',{2:'trap'})
+    await open(guest,2)
+    assert.equal(await selected(guest,'trap'),'true')
+    await duty(guest,'barricade',{2:'barricade'})
+    await open(host,2)
     await issue(host,'guard',{2:'guard'})
+    await open(guest,2)
+    assert.equal(await selected(guest,'barricade'),'true')
+    await duty(guest,'dutyOff',{})
    }
    for(const p of pages)assert.deepEqual(await p.evaluate(()=>leakedActions),[],'Order input must not activate other controls')
   }
@@ -344,6 +443,7 @@ async function main(){
    await host.tap(humans===1?'#squadCpu':'#squadFill')
    if(humans===1)await host.tap('#squadCpuLocal')
    await inGame(4)
+   if(humans===1)assert(await host.isHidden('#squadSignal'),'CPU companions do not receive human quick signals')
    await Promise.all(pages.map(p=>p.waitForFunction(n=>live.t>0&&
     live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
     document.querySelectorAll('#squadStrip > span.cpu[aria-label*="CPU"]').length===4-n,humans)))
@@ -693,6 +793,7 @@ async function main(){
     }else await page.tap('#squadTrain')
     await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
+    assert(await page.isHidden('#squadSignal'),'Training with an open room is still CPU-only')
     if(roomCount)assert.equal(await page.innerText('#waveBack b'),roomCount+'/4')
     await page.evaluate(()=>{
      // Cross one real boundary and make inventory carry-over detectable.
@@ -766,6 +867,7 @@ async function main(){
    await host.waitForFunction(()=>document.querySelector('#waveBack b')?.textContent==='2/4')
    assert.equal(await guest.locator('#squadRoster .occupied').count(),2)
    assert.equal(await host.evaluate(()=>live.squad.filter(m=>m.cpu).length),3)
+   assert(await host.isHidden('#squadSignal'),'A lobby visitor is not in the current match')
    await shot(host,'wave-wait')
    await cpuWhileWaiting(guest,2)
    await checkPeers([1,1])
@@ -788,9 +890,10 @@ async function main(){
     assert.ok(await p.isHidden('#waveBack'))
     assert.ok(await p.isHidden('#squadLobby'))
    }
+   await quickSignals(host,guest)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','CPU with matchmaking, break, invite, guest joins, lobby return, CPU scores, fresh wave match')
+   console.log(wk?'WebKit OK:':'Edge OK:','CPU with matchmaking, break, invite, guest joins, lobby return, CPU scores, fresh wave match, bilingual quick signals')
    return
   }
   if(cpu){

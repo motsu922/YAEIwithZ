@@ -279,6 +279,8 @@ const obstacles = process.argv.includes('--forest') ? forest() : []
 // "escape" circles the outer forest until late, then attempts to relight and defend.
 function run(strategy, seed) {
   const g = start(obstacles, seed,()=>{},null,land), {p} = g
+  g.prepare()
+  const defend = strategy === 'cook'
   const route = g.items.slice(0, 3)
   let next = 0
   while (!g.result && g.t < DAY + 20) {
@@ -298,16 +300,20 @@ function run(strategy, seed) {
           z = point.z - p.z
         }
       } else {
-        x = -1.9 - p.x
-        z = 3.55 - p.z
+        // Guard the near rim so an axe can reach a walker winding up
+        // against the opposite side of the fire. Keep a log's worth
+        // of headroom and refuel before a 20-second fire strike.
+        x = (defend ? fire.x : -1.9) - p.x
+        z = (defend ? fire.z + .95 : 3.55) - p.z
         // Only commit to a hold with room to work. Release early if a
         // runner closes in so the player can swing the axe in time.
         if (g.holding && g.nearest < 2.65) g.cancelHold()
-        const safeToWork = strategy === 'cook' && !g.holding && g.nearest > 6
-        if (dist(p, fire) < 2.9 && p.wood && g.fire < 5) g.action('use')
-        else if (safeToWork && dist(p, fire) < 2.9 && p.food < 20 && p.meal) g.action('cook')
+        const safeToWork = defend && !g.holding && g.nearest > 6
+        if (dist(p, fire) < 2.9 && p.wood && g.fire < (defend ? 25 : 5)) g.action('use')
+        else if (safeToWork && dist(p, fire) < 2.9 && p.food < 45 && p.meal) g.action('cook')
         else if (safeToWork && p.hp < 54 && p.kit) g.action('heal')
-        attack = (strategy === 'hold' && Math.hypot(x,z) < .5) || g.nearest < 2.295
+        // Axe reach plus the narrowest infected's collision radius.
+        attack = (strategy === 'hold' && Math.hypot(x,z) < .5) || g.nearest < (defend ? 2.16 + .32 : 2.295)
       }
     }
     // Steer the test player's axe toward the nearest threat as a player

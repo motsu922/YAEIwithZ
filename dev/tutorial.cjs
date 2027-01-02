@@ -37,7 +37,7 @@ function observe(){
 
 function state(){
  const {t,fire,p,enemies,items,holding,looted,logs,meals,made,kills,traps,result}=live
- return {t,fire,player:{...p},enemies:enemies.map(e=>[e.id,e.x,e.z,e.hp,e.windup]),
+ return {t,prepLeft:live.prepLeft,fire,player:{...p},enemies:enemies.map(e=>[e.id,e.x,e.z,e.hp,e.windup]),
   supplies:items.map(i=>[i.id,i.kind,i.x,i.z]),action:holding?.key,looted,logs,meals,made,kills,traps,result}
 }
 
@@ -96,12 +96,13 @@ async function main(){
    await press('#start')
    await step()
   }
-  async function playing(since=0){
+  async function playing(before={t:0,prepLeft:10}){
    assert(await page.locator('body[data-mode=play]').isVisible())
    assert(await page.locator('#tutorial').isHidden())
    await step()
    const after=await page.evaluate(state)
-   assert(after.t>since&&after.t-since<.5,'Play should resume without catching up on tutorial time')
+   const elapsed=after.t-before.t+before.prepLeft-after.prepLeft
+   assert(elapsed>0&&elapsed<.5,'Play should resume without catching up on tutorial time')
    assert(await page.evaluate(()=>!window.practice||live===original),'Resume the same real session')
    assert.equal(await saved(),'1')
   }
@@ -187,12 +188,13 @@ async function main(){
     await lesson(next,before,capture)
    }
    await press('#tutorialNext')
-   await playing(before.t)
+   await playing(before)
   }
 
   await start()
   const initial=await page.evaluate(state)
   assert.equal(initial.t,0)
+  assert.equal(initial.prepLeft,10)
   assert.equal(initial.enemies.length,0)
   assert.doesNotMatch(await page.locator('#manual').textContent(),/50\s*日/)
   assert.doesNotMatch(await page.locator('#run').textContent(),/\/\s*50/)
@@ -214,7 +216,7 @@ async function main(){
    if(skip){
     await walk(encounter,false)
     await press('#tutorialSkip')
-    await playing(encounter.t)
+    await playing(encounter)
    }else await complete(encounter)
   }
   await start(true)

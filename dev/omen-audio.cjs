@@ -10,7 +10,7 @@ const sound=fs.readFileSync(path.join(__dirname,'../sound.js'),'utf8')
 // nodes so tests can check source timing and rendered PCM without a speaker.
 function mixer(){
  const sources=[],panners=[],events={}
- const param=()=>({cancelScheduledValues(){},setValueAtTime(){},setTargetAtTime(v){this.target=v}})
+ const param=()=>({exponentialRampToValueAtTime(){},linearRampToValueAtTime(){},cancelScheduledValues(){},setValueAtTime(){},setTargetAtTime(v){this.target=v}})
  const node=extra=>({connect(next){this.next=next;return next},disconnect(){},...extra})
  const document={hidden:false,addEventListener(name,fn){events[name]=fn}}
  const window={AudioContext:class{
@@ -21,6 +21,7 @@ function mixer(){
    const data=Array.from({length:channels},()=>new Float32Array(n))
    return {duration:n/rate,sampleRate:rate,getChannelData:i=>data[i]}
   }
+  createOscillator(){return Object.assign(this.createBufferSource(),{frequency:param()})}
   createBufferSource(){
    const src=node({playbackRate:param(),start(t,offset){this.time=t;this.offset=offset},stop(t){this.end=t}})
    sources.push(src)
@@ -35,6 +36,17 @@ function mixer(){
  api.start()
  return {api,sources,panners,hide(){document.hidden=true;events.visibilitychange()}}
 }
+
+test('a quiet forest leaves only the campfire loop and its attack cues',()=>{
+ const {api,sources}=mixer()
+ api.update({danger:0,fire:0,hp:1,pulse:0})
+ assert.equal(sources.length,1)
+ assert.equal(sources[0].loop,true)
+ assert.equal(sources[0].next.next.gain.target,0)
+ api.play('fireHit')
+ assert(sources.length>2)
+ assert.equal(sources.filter(src=>src.loop).length,1)
+})
 
 test('all five approaching threats grow clearer and louder, in a single directional voice',()=>{
  const {api,sources,panners}=mixer(),clips=new Set()

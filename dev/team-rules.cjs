@@ -141,6 +141,7 @@ async function waveRules(){
  assert(await commit(guest,del(score(id)),del(owner(id))))
  console.log('OK: WAVE scores, completed + partial wave bounds, anonymous ownership, name editing and independent removal')
 }
+const roster=(...people)=>({players:{arrayValue:{values:people.map(str)}}})
 async function coOpWaveRules(){
  const id=random()
  for(const kind of ['Team','Cpu']){
@@ -160,11 +161,23 @@ async function coOpWaveRules(){
    assert(!await commit(host,put('/z'+branch+'Owners/'+id,{uid:str(host)}),publish()))
   }
   for(const change of [
+   {players:str('Owner')},roster(),roster('Good','<bad>'),roster('a'.repeat(17)),
+   roster('Good','9','More','越','限'),roster(''),roster('A','B','C',mixed?'D':'!'),
+   {players:{arrayValue:{values:[int(1)]}}},
    {waves:undefined},{size:undefined},{size:int(1)},{size:int(5)},{size:{doubleValue:3.5}},
    {score:int(12701)},{seconds:int(60)},{cleared:int(1)},{uid:str(host)},{nickname:str('bad!')},
    {waves:int(0),kills:int(481),score:int(48100)},
    ...(mixed?[{size:int(3)},{cpu:undefined},{cpu:int(0)},{cpu:int(4)},{cpu:{doubleValue:1.5}}]:[{cpu:int(1)}])
   ])assert(!await commit(host,pair,publish(change)),JSON.stringify(change))
+  const people=mixed?['森の猫','Sky']:['森の猫','Sky','가을','ดาว']
+  assert(await commit(host,pair,publish(roster(...people))))
+  const change=rename(id,'Name')
+  change.update.name=root+path
+  change.updateMask.fieldPaths.push('players')
+  Object.assign(change.update.fields,roster('New'))
+  assert(!await commit(host,change))
+  assert.deepEqual((await (await read(path)).json()).fields.players,roster(...people).players)
+  assert(await commit(host,del(path),del(privatePath)))
   for(const i of [1,2,3]){
    assert(await commit(host,pair,publish(mixed?{cpu:int(i)}:{size:int(i+1)})))
    const {fields}=await (await read(path)).json()

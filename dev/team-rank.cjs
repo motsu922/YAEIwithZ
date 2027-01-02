@@ -23,6 +23,9 @@ function mock(){
  for(let n=1;n<=25;n++){
   const name=root+'/zTeamWaveScores/'+String(n).padStart(32,'0')
   data.docs[name]={name,fields:{waves:{integerValue:8},kills:{integerValue:3},size:{integerValue:2},score:{integerValue:4300}}}
+  // Old anonymous scores and malformed optional lists still count.
+  if(n===1)data.docs[name].fields.players={arrayValue:{values:[{stringValue:'<img>'}]}}
+  if(n===2)data.docs[name].fields.players={arrayValue:{values:['A','B','C'].map(stringValue=>({stringValue}))}}
  }
  window.fetch=async(url,options)=>{
   expect(url.startsWith(api),'unexpected endpoint')
@@ -60,7 +63,13 @@ function mock(){
    const fieldList=kind.endsWith('Wave')?['kills','score','waves']:['cleared','kills','score','seconds']
    if(kind!=='Wave')fieldList.push('size')
    if(cpu)fieldList.push('cpu')
-   expect(Object.keys(fields).sort().join()===fieldList.sort().join(),'anonymous public data')
+   if(fields.players){
+    const values=fields.players.arrayValue.values
+    expect(['TeamWave','CpuWave'].includes(kind)&&values.length>0&&values.length<=fields.size.integerValue-(fields.cpu?.integerValue||0),'human seats only')
+    expect(values.every(v=>Object.keys(v).join()==='stringValue'&&v.stringValue&&createZScores().nickname(v.stringValue)===v.stringValue),'clean player names')
+    fieldList.push('players')
+   }
+   expect(Object.keys(fields).sort().join()===fieldList.sort().join(),'public data')
    if(cpu)expect(fields.size.integerValue==='4'&&['1','2','3'].includes(fields.cpu.integerValue),'CPU count')
    expect(b.updateTransforms[0].fieldPath==='at'&&b.updateTransforms[0].setToServerValue==='REQUEST_TIME','timestamp')
    data.docs[a.update.name]=a.update;data.docs[b.update.name]=b.update;data.creates++
@@ -98,6 +107,7 @@ async function main(){
    }
    await page.tap('#teamTitleOpen')
    await page.waitForSelector('.teamRow:nth-child(26)')
+   assert.equal(await page.locator('.teamPlayers').count(),0)
    assert.equal(await page.innerText('#teamTitleOpen span'),await page.innerText('#teamTitle'))
    assert.equal(await page.getAttribute('#teamHumanTab','aria-pressed'),'true')
    assert.equal(await page.locator('dialog[open]').count(),1)
@@ -132,36 +142,46 @@ async function main(){
    await page.click('#teamClose')
    await page.click('#ranking header button')
   }
-  const show=async(id,host,score=1200,cpu=0)=>{
-   await page.evaluate(([id,host,score,cpu])=>{
+  const show=async(id,host,score=1200,cpu=0,players)=>{
+   await page.evaluate(([id,host,score,cpu,players])=>{
     const run={id,score,waves:Math.floor(score/500),kills:score%500/100,size:4}
     if(cpu)run.cpu=cpu
+    if(players)run.players=players
     ZSquadUI.finish(false,run.kills,run.waves)
     ZTeamRank.finish(run,host)
     ZTeamRank.finish(run,host)
-   },[id,host,score,cpu])
+   },[id,host,score,cpu,players])
    return page.innerText('#squadResult')
   }
   const close=async()=>{await page.click('#teamClose');await page.click('#squadHome')}
   const first='a'.repeat(32),second='b'.repeat(32)
-  const guest=await show(first,false)
+  const full=['山'.repeat(16),'Wild Camper','جبل','W'.repeat(16)],duo=['Kaito','하늘']
+  const players=()=>page.locator('.teamRow.mine .teamPlayers bdi').allTextContents()
+  const guest=await show(first,false,1200,0,full)
   await page.click('#squadRanking')
   await page.waitForSelector('.teamRow:nth-child(26)')
   assert(await page.isHidden('#teamEditor'))
   assert.equal(await page.evaluate(()=>service.auth),0)
   await close()
-  assert.equal(await show(first,true),guest)
+  assert.equal(await show(first,true,1200,0,full),guest)
   await page.click('#squadRanking')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.evaluate(()=>service.creates),1)
   assert.equal(await page.locator('.teamRow.mine span:first-child').innerText(),'25+')
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'2')
+  assert.deepEqual(await players(),full)
+  for(const [width,height] of [[568,320],[320,568]]){
+   await page.setViewportSize({width,height})
+   assert(await page.evaluate(()=>['#teamRanking','.teamPlayers','.teamPlayers bdi'].every(s=>
+    [...document.querySelectorAll(s)].every(el=>el.scrollWidth<=el.clientWidth+1))),'player names fit '+width)
+  }
   await page.fill('#teamName','<svg>')
   assert(await page.isDisabled('#teamSave'))
   await page.fill('#teamName','紅葉 7')
   await page.click('#teamSave')
   await page.waitForSelector('#teamName:enabled')
   assert.match(await page.innerText('.teamRow.mine'),/紅葉 7/)
+  assert.deepEqual(await players(),full)
   await close()
   await page.evaluate(()=>{service.offline=true})
   await show(second,true,200)
@@ -181,6 +201,7 @@ async function main(){
   await page.click('#teamSave')
   await page.waitForSelector('#teamName:enabled')
   assert.match(await page.innerText('.teamRow.mine'),/Z-AAAAAA/)
+  assert.deepEqual(await players(),full,'clearing the team name does not remove the player list')
   await page.click('#teamRemove')
   await page.click('#teamRemove')
   await page.waitForSelector('#teamName:enabled')
@@ -205,9 +226,10 @@ async function main(){
   assert.equal(await page.evaluate(()=>service.auth),before)
   await close()
   await page.evaluate(()=>{service.offline=true})
-  await show(second,true,1900,2)
+  await show(second,true,1900,2,duo)
   await page.click('#squadRanking')
   await page.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('接続'))
+  assert.deepEqual(await page.evaluate(id=>JSON.parse(localStorage.getItem('yaeiwithz.v1.cpuwave.'+id)).players,second),duo)
   await page.click('#teamHumanTab')
   await page.waitForSelector('#teamName:enabled')
   await page.evaluate(()=>{service.offline=false;dispatchEvent(new Event('online'))})
@@ -215,24 +237,28 @@ async function main(){
   assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
   await page.click('#teamCpuTab')
   await page.waitForSelector('#teamName:enabled')
-  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'1,900')
+  assert.equal(await page.innerText('.teamRow.mine span:last-of-type'),'1,900')
+  assert.deepEqual(await players(),duo)
+  assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('yaeiwithz.v1.cpuwave.'+id)).players,second),undefined)
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(3)'),'2+2')
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'3')
   await page.fill('#teamName','雲海')
   await page.click('#teamSave')
   await page.waitForSelector('#teamName:enabled')
   assert.match(await page.innerText('.teamRow.mine'),/雲海/)
+  assert.deepEqual(await players(),duo)
   await page.click('#teamHumanTab')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.inputValue('#teamName'),'')
   assert.equal(await page.locator('#teamPick option').count(),1)
   await close()
   for(const [id,n] of [[first,3],['c'.repeat(32),1]]){
-   await show(id,true,2000+n*100,n)
+   await show(id,true,2000+n*100,n,n===3?duo:['A','<script>'])
    await page.click('#squadRanking')
    await page.waitForSelector('#teamName:enabled')
    assert.equal(await page.getAttribute('#teamCpuTab','aria-pressed'),'true')
    assert.equal(await page.innerText('.teamRow.mine span:nth-child(3)'),(4-n)+'+'+n)
+   assert.deepEqual(await players(),[],'excess or malformed player names must never upload')
    assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
    await close()
   }
@@ -279,7 +305,7 @@ async function main(){
   assert(await page.isHidden('#teamRanking'))
   await page.evaluate(id=>{
    service.offline=true
-   ZTeamRank.recordCpu({id,waves:12,kills:67,score:12700,size:4,cpu:3})
+   ZTeamRank.recordCpu({id,waves:12,kills:67,score:12700,size:4,cpu:3,players:['Solo']})
    ZTeamRank.openCpu()
   },waiting)
   await page.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('接続'))
@@ -294,6 +320,7 @@ async function main(){
   assert.equal(await page.locator('#teamPick option').count(),4)
   assert.equal(await page.inputValue('#teamPick'),waiting)
   assert.deepEqual(await page.locator('.teamRow.mine span').allTextContents(),['1','Z-EEEEEE','1+3','67','12','12,700'])
+  assert.deepEqual(await players(),['Solo'])
   assert.deepEqual(await page.locator('.teamRow:last-child span').allTextContents(),['4','Z-DDDDDD','1+3','7','0','700'])
   assert(await page.isHidden('#teamSeason'))
   assert(await page.evaluate(()=>!Object.keys(service.docs).some(k=>k.includes('/zWave'))))

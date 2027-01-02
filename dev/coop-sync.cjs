@@ -9,16 +9,16 @@ const nickname=vm.runInNewContext(readFileSync(require.resolve('../scores.js'),'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false,respond,drop,names}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false,respond,drop,names,ranked,seed=502}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[],surges:0,fireHits:[],signals:[]},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
-   init(api){p.api=api},lobby(info){p.names=Array.from(info.names)},play(){p.playing=true},dropStatus(){},
-   playerName:()=>names?.[slot]||'',
-   hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
+   init(api){p.api=api},lobby(info){p.names=Array.from(info.names)},play(){p.playing=true},dropStatus(){},reset(){},
+   playerName:()=>names?.[slot]||'',rankName:()=>ranked?.[slot],
+   hud(players,me,sync,seconds,gates){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds;p.gates=gates},
    finish(win,kills,waves){p.result={win,kills,waves}},
    training(n){p.training=n},trainingRoster(n){p.training=n},
    returnToRoom(row){p.summary=row},waveResult(row){p.summary=row},
@@ -52,12 +52,12 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
   }}
   const controller=vm.runInNewContext(source,{
    document,ZGame,ZTeammates,ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
-   performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
+   performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(seed)},
    createZScores:()=>({newId:()=>'a'.repeat(32),nickname})
   })
   const view={obstacles:[]}
   if(drop)view.terrain={roots:[],height:()=>0,rootAt:()=>false}
-  p.engine=controller.init({view,standardize:()=>false,
+  p.engine=controller.init({view,standardize:()=>false,home(){},
    onSignal:(slot,kind)=>p.signals.push([slot,kind]),
    emit(e){
     if(e.type==='restock')p.notices++
@@ -804,6 +804,102 @@ test('break duties and combat roles are independent, targetable and cleared on b
  assert.ok(host.api.order(-1,'dutyOff'))
  step(6)
  checkTasks(['none','gather',1],idle)
+})
+
+test('gate assignments sync by seat and temporarily replace the original break task',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(6)
+ const checkBots=(a,b)=>{
+  for(const p of [host,guest]){
+   assert.equal(p.gates,3)
+   assert.deepEqual(Array.from(p.game.squad.filter(m=>m.cpu),m=>[m.gate,m.duty,m.order,m.commander]),[a,b])
+   assert.ok(p.game.squad.every(m=>m.cpu||m.gate===undefined))
+  }
+ }
+ assert.ok(host.api.order(2,'trap'))
+ assert.ok(guest.api.order(-1,'gateA'))
+ step(6)
+ const post=[0,'barricade','guard',1]
+ checkBots(post,post)
+ assert.equal(guest.api.order(2,'trap'),false)
+ assert.equal(host.api.order(-1,'dutyOff'),false)
+ assert.ok(host.api.order(2,'gateC'))
+ assert.ok(guest.api.order(3,'gateB'))
+ step(6)
+ checkBots([2,'barricade','guard',0],[1,'barricade','guard',1])
+ assert.ok(guest.api.order(2,'guard'))
+ assert.ok(host.api.order(3,'auto'))
+ step(6)
+ checkBots([null,'trap','guard',1],[null,'none','auto',null])
+})
+
+test('entrance guards keep their post through rescue and their commander leaving',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true})
+ step(6)
+ assert.ok(guest.api.order(2,'gateA'))
+ step(6)
+ const g=host.game,bot=g.squad[2]
+ Object.assign(bot,{hp:0,down:1,turn:10,x:-1,z:6})
+ Object.assign(g.p,{x:0,z:6,vaccine:1})
+ step(6)
+ assert.equal(host.api.order(2,'gateB'),false)
+ host.api.revive(2)
+ step(190)
+ for(const p of [host,guest]){
+  const m=p.game.squad[2]
+  assert.ok(m.hp>0)
+  assert.deepEqual([m.order,m.gate,m.duty],['guard',0,'barricade'])
+ }
+ assert.ok(guest.api.order(2,'gateB'))
+ step(6)
+ assert.equal(bot.commander,1)
+ host.dropGuest()
+ assert.deepEqual([bot.order,bot.gate,bot.commander],['guard',1,null])
+})
+
+test('commands reject missing gates locally and over the wire, including during recruitment',async()=>{
+ const {host,guest,step}=await pair({cpu:true,seed:1})
+ step(6)
+ for(const p of [host,guest]){
+  assert.equal(p.gates,2)
+  assert.equal(p.api.order(2,'gateC'),false)
+  assert.equal(p.api.order(0,'gateA'),false)
+ }
+ host.receive({type:'input',commands:[[1,'order',-1,'gateC'],[2,'order',2,'gateD']]})
+ assert.ok(host.game.squad.every(m=>m.gate==null))
+ const room=await pair({train:true,seed:1})
+ room.guest.api.train()
+ room.guest.engine.hud()
+ assert.equal(room.guest.gates,2)
+ assert.equal(room.guest.api.order(2,'gateC'),false)
+ assert.ok(room.guest.api.order(2,'gateB'))
+ assert.equal(room.guest.game.squad[2].gate,1)
+ assert.equal(room.guest.out.length,0)
+})
+
+test('legacy hosts with entrances but no assignment support hide the commands',async()=>{
+ const {host,guest}=await pair({train:true})
+ host.api.cpu()
+ const start=host.out.shift()
+ delete start.gateOrders
+ guest.receive(start)
+ guest.receive(host.out.shift())
+ guest.engine.hud()
+ assert.equal(guest.game.gates.length,3)
+ assert.equal(guest.gates,0)
+ assert.equal(guest.api.order(-1,'gateA'),false)
+ assert.ok(guest.api.order(-1,'guard'))
+})
+
+test('a malformed post cannot assign a human, override a task or point outside the map',async()=>{
+ for(const [slot,gate] of [[0,0],[2,0],[2,-1],[2,1.5],[2,2],[2,'0'],[4,0]]){
+  const {host,guest}=await pair({holdInitial:true,cpu:true,seed:1})
+  const frame=host.out.shift()
+  frame.posts=[]
+  frame.posts[slot]=gate
+  if(gate!==0)frame.builders=[null,null,'barricade']
+  assert.throws(()=>guest.receive(frame),/Seat 1 failed: network/)
+ }
 })
 
 test('waiting-room construction orders belong only to their local CPU run',async()=>{
@@ -1880,4 +1976,54 @@ test('a guest switching apps cannot pause a public team',async()=>{
  step(240,null)
  assert.ok(host.game.t>4)
  assert.equal(host.seconds,0)
+})
+
+test('the host credits consenting human participants only, including on mixed teams',async()=>{
+ for(const cpu of [false,true])for(const [ranked,expected] of [
+  [undefined,[]],[[true,false],['北']],[[false,true],['Café']],[[true,true],['北','Café']]
+ ]){
+  const {host,guest,step}=await pair({cpu,ranked,names:['北','Cafe\u0301']})
+  step(5)
+  for(const peer of [host,guest])peer.engine.finish()
+  assert.deepEqual(Array.from(host.record.players||[]),expected)
+  assert.equal('players' in host.record,expected.length>0)
+  assert.equal('players' in guest.record,false)
+  assert.equal(guest.submit,false)
+ }
+})
+test('departures retain credit but do not grant consent to reuse the seat',async()=>{
+ for(const replaced of [true,false]){
+  const drop=ZGame.start()
+  drop.tick(1/60)
+  const {host,step}=await pair({drop,names:['North','East'],ranked:[true,true]})
+  step(5);host.dropGuest()
+  if(replaced){
+   host.join()
+   host.receive({type:'nickname',name:'West',ranked:'true'})
+  }
+  host.engine.finish()
+  assert.deepEqual(Array.from(host.record.players),replaced?['North']:['North','East'])
+ }
+})
+test('a CPU game played while waiting credits its local player only',async()=>{
+ const {host,guest,step}=await pair({train:true,names:['One','Two'],ranked:[false,true]})
+ for(const p of [host,guest]){p.api.train();p.game.kills=1}
+ step(3)
+ for(const p of [host,guest])p.api.stopTraining()
+ assert.equal(host.practice[0].players,undefined)
+ assert.deepEqual(Array.from(guest.practice[0].players),['Two'])
+})
+
+test('a new drop-in on a different seat takes precedence within the peak team size',async()=>{
+ const drop=ZGame.start()
+ drop.tick(1/60)
+ const {host,step}=await pair({drop,names:['North','East'],ranked:[true,true]})
+ step(5)
+ host.dropGuest()
+ host.otherSeats=[]
+ host.join([0,3])
+ host.receive({type:'nickname',name:'South',ranked:true},3)
+ host.engine.finish()
+ assert.equal(host.record.size,2)
+ assert.deepEqual(Array.from(host.record.players),['North','South'])
 })

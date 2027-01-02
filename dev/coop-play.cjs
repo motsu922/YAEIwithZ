@@ -10,6 +10,7 @@ const assert=require('node:assert/strict'),path=require('node:path')
 const url=new URL(process.argv[2]),size=process.argv.includes('--two')?2:4
 assert.equal(url.origin,'http://127.0.0.1:'+url.port)
 const privateCode='1'.repeat(32)
+const scouts=count=>Array.from({length:count},(_,i)=>'Scout'+(i+1))
 const rtc=process.argv.includes('--rtc')
 assert(!wk||!rtc,'Windows WebKit supports the local message transport only')
 const relayTest=process.argv.includes('--relay')
@@ -214,6 +215,7 @@ async function main(){
    page.on('pageerror',err=>errors.push('Seat '+slot+' '+err.message))
    await page.addInitScript(id=>{
     localStorage.setItem('yaeiwithz.v1.player-name','Scout'+(id+1))
+    localStorage.setItem('yaeiwithz.v1.player-name.ranked','1')
     window.testSeat=id;window.opens=[];window.endCount=0;window.rankCalls=0
     // Exercise the copy fallback without touching a system clipboard.
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('No clipboard')}}})
@@ -262,6 +264,7 @@ async function main(){
    assert.equal(response.status,200)
    const {fields}=await response.json()
    for(const key of ['score','size','kills','waves',...(cpu?['cpu']:[])])assert.equal(Number(fields[key].integerValue),row[key])
+   assert.deepEqual(fields.players?.arrayValue?.values?.map(v=>v.stringValue),row.players)
    for(const collection of ['zWaveScores','zCpuWaveScores','zTeamWaveScores'].filter(c=>c!==target))
     assert.equal((await fetch(emulator+'/'+collection+'/'+row.id)).status,404)
    for(const p of [host,guest].filter(Boolean)){
@@ -269,6 +272,7 @@ async function main(){
     await p.waitForFunction(()=>document.querySelector('#teamList').textContent.includes(teamResult.row.id.slice(0,6).toUpperCase()))
     assert.equal(await p.isVisible('#teamEditor'),p===host)
     assert.equal(await p.innerText('.teamRow.mine span:nth-child(5)'),String(row.waves))
+    assert.deepEqual(await p.locator('.teamRow.mine .teamPlayers bdi').allTextContents(),row.players)
     if(cpu){
      assert.equal(await p.getAttribute('#teamCpuTab','aria-pressed'),'true')
      assert((await p.innerText('#teamList')).includes(pages.length+'+'+(4-pages.length)))
@@ -455,6 +459,8 @@ async function main(){
   async function cpuOrders(host){
    const guest=pages[1],panel='#squadOrders'
    const tile=i=>'#squadStrip > span.cpu[data-slot="'+i+'"]'
+   const gates=await host.evaluate(()=>live.gates.length)
+   assert.ok(gates===2||gates===3)
    // Record player actions only. CPU decisions go through the host simulation.
    await Promise.all(pages.map(p=>p.evaluate(()=>{
     const act=live.action
@@ -464,13 +470,23 @@ async function main(){
      return act(key,...args)
     }
    })))
-   async function open(page,slot){
+   async function open(page,slot,gate=null){
     await page.tap(tile(slot))
     await page.waitForSelector(panel)
     assert.equal(await page.getAttribute(panel+' [data-target="'+slot+'"]','aria-pressed'),'true')
     assert.equal(await page.locator(panel+' [data-order]:visible').count(),4)
-    assert.equal(await page.locator(panel+' [data-duty]:visible').count(),3)
-    assert.equal(await page.locator(panel+' [data-duty][aria-pressed=true]').count(),1)
+    assert.deepEqual(await page.locator(panel+' button[data-gate]:visible').allTextContents(),[...'ABC'].slice(0,gates))
+    assert.equal(await page.isVisible('#squadDuties'),gate==null)
+    assert.equal(await page.isVisible('#squadGateDuty'),gate!=null)
+    if(gate==null){
+     assert.equal(await page.locator(panel+' [data-duty]:visible').count(),3)
+     assert.equal(await page.locator(panel+' [data-duty][aria-pressed=true]').count(),1)
+     assert.equal(await page.locator(panel+' button[data-gate][aria-pressed=true]').count(),0)
+    }else{
+     assert.equal(await page.getAttribute(panel+' button[data-gate="'+gate+'"]','aria-pressed'),'true')
+     assert.equal(await page.getAttribute(panel+' [data-order="guard"]','aria-pressed'),'false')
+     assert.match(await page.innerText('#squadGateDuty'),/補強/)
+    }
     assert(await page.evaluate(()=>{
      const el=document.querySelector('#squadOrders'),r=el.getBoundingClientRect()
      const clear=[...el.querySelectorAll('button:not([hidden])')].every(b=>{
@@ -481,6 +497,19 @@ async function main(){
      return clear&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&
       el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1
     }),'The CPU menu should fit the phone viewport')
+   }
+   async function post(page,gate,target){
+    stage='CPU entrance '+('ABC'[gate])+' from '+(page===host?'host':'guest')
+    await page.tap(panel+' button[data-gate="'+gate+'"]')
+    await page.waitForSelector(panel,{state:'hidden'})
+    await Promise.all(pages.map(p=>p.waitForFunction(([gate,target,issuer])=>live.squad.every(m=>{
+     if(!m.cpu)return m.gate==null
+     const el=document.querySelector('#squadStrip > span.cpu[data-slot="'+m.slot+'"]')
+     if(target!==-1&&m.slot!==target)return m.gate==null&&el&&!el.hasAttribute('data-gate')
+     return m.gate===gate&&m.order==='guard'&&m.duty==='barricade'&&m.commander===issuer&&
+      el?.dataset.gate===String(gate)&&el.dataset.duty==='barricade'&&
+      el.querySelector('.squadGateBadge')?.dataset.letter==='ABC'[gate]
+    }),[gate,target,pages.indexOf(page)])))
    }
    const selected=(p,key)=>p.getAttribute(panel+' [data-duty="'+key+'"]','aria-pressed')
    async function duty(page,key,expected){
@@ -506,7 +535,7 @@ async function main(){
      if(!m.cpu)return !m.order||m.order==='auto'
      const el=document.querySelector('#squadStrip > span.cpu[data-slot="'+m.slot+'"]')
      const order=orders[m.slot]||'auto'
-     if(!el||(m.order||'auto')!==order||el.dataset.order!==order)return false
+     if(!el||m.gate!=null||el.hasAttribute('data-gate')||(m.order||'auto')!==order||el.dataset.order!==order)return false
      if(order==='auto')return m.commander==null&&el.dataset.commander===''
      return m.commander===issuer&&el.dataset.commander===String(issuer)&&el.getAttribute('aria-label').includes('P'+(issuer+1))
     }),[expected,pages.indexOf(page)])))
@@ -562,7 +591,26 @@ async function main(){
     assert.equal(await selected(guest,'barricade'),'true')
     await duty(guest,'dutyOff',{})
    }
-   for(const p of pages)assert.deepEqual(await p.evaluate(()=>leakedActions),[],'Order input must not activate other controls')
+   stage='CPU entrance assignments, automatic upkeep and return to camp'
+   const sender=guest||host
+   if(!guest)await host.setViewportSize({width:320,height:568})
+   await open(sender,2)
+   await post(sender,0,2)
+   await open(host,2,0)
+   await shot(host,guest?'cpu-post-host':'cpu-post')
+   await host.tap(panel+' [data-target="-1"]')
+   assert.equal(await host.getAttribute(panel+' button[data-gate="0"]','aria-pressed'),'mixed')
+   await post(host,gates-1,-1)
+   if(!guest)await host.setViewportSize({width:568,height:320})
+   await open(sender,2,gates-1)
+   await sender.tap(panel+' [data-target="-1"]')
+   assert.equal(await sender.getAttribute(panel+' button[data-gate="'+(gates-1)+'"]','aria-pressed'),'true')
+   await issue(sender,'guard',guest?{2:'guard',3:'guard'}:{1:'guard',2:'guard',3:'guard'})
+   if(!guest)await host.setViewportSize({width:390,height:844})
+   for(const p of pages){
+    assert.ok(await p.evaluate(()=>live.squad.every(m=>!m.cpu||m.duty==='none')))
+    assert.deepEqual(await p.evaluate(()=>leakedActions),[],'Order input must not activate other controls')
+   }
   }
   async function cpuMatch(host){
    const humans=pages.length
@@ -604,11 +652,13 @@ async function main(){
      ['lose',p===host?humans:1,0,row.kills])
     assert.equal(row.size,4)
     assert.equal(row.cpu,4-humans)
+    // Only the uploader retains the roster. Both sides read it from the board.
+    assert.deepEqual(row.players,owner?scouts(humans):undefined)
     assert.equal(row.waves,completed)
     assert.equal(row.score,500*row.waves+100*row.kills)
     return row
    }))
-   for(const row of results)assert.deepEqual(row,results[0])
+   for(const row of results)assert.deepEqual({...row,players:undefined},{...results[0],players:undefined})
    if(!rtc)assert.deepEqual(await host.evaluate(()=>{
     const {id}=teamResult.row
     return [JSON.parse(localStorage.getItem('yaeiwithz.v1.cpuwave.'+id))?.pending,localStorage.getItem('yaeiwithz.v1.teamwave.'+id)]
@@ -716,9 +766,10 @@ async function main(){
    await wipe(host,20)
    const results=await Promise.all(pages.map(p=>p.evaluate(()=>teamResult)))
    assert.equal(results.filter(r=>r.host).length,1)
-   for(const {row} of results){
-    assert.deepEqual(row,results[0].row)
+   for(const {row,host:owner} of results){
+    assert.deepEqual({...row,players:undefined},{...results[0].row,players:undefined})
     assert.equal(row.size,peak)
+    assert.deepEqual(row.players,owner?scouts(peak):undefined)
     assert.equal(row.kills,kills)
    }
    for(const p of pages)assert.deepEqual(await p.locator('#squadTallies .squadKills').allTextContents(),tallies.map(String))
@@ -996,6 +1047,7 @@ async function main(){
    async function checkWave(page,count){
     assert.deepEqual(await page.evaluate(()=>[waveRecords.length,rankCalls,endCount,!!window.teamResult]),[count,0,0,false])
     const row=await page.evaluate(()=>waveRecords.at(-1))
+    assert.deepEqual(row.players,['Scout'+(pages.indexOf(page)+1)])
     assert.ok(row.waves>=1)
     assert.equal(row.score,row.waves*500+row.kills*100)
     await page.waitForFunction(([id,online])=>
@@ -1005,6 +1057,7 @@ async function main(){
      assert.equal(r.status,200)
      const {fields}=await r.json()
      for(const k of ['waves','score','kills','size','cpu'])assert.equal(Number(fields[k].integerValue),row[k])
+     assert.deepEqual(fields.players?.arrayValue?.values?.map(v=>v.stringValue),row.players)
      for(const collection of ['zTeamWaveScores','zWaveScores'])
       assert.equal((await fetch(emulator+'/'+collection+'/'+row.id)).status,404)
     }

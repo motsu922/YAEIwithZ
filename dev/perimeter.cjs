@@ -2,7 +2,7 @@
 'use strict'
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
-const {start,dist,DAY}=require('../simulation.js')
+const {start,dist,DAY,WAVE_SECONDS}=require('../simulation.js')
 const terrain=require('../terrain.js')
 const T=global.THREE=require('../assets/three.min.js')
 global.window={}
@@ -177,5 +177,33 @@ test('the fixed mouths contain every ordinary, boss and surge arrival across wav
   assert.deepEqual(g.gates,map)
   assert.equal(seen.size,map.length)
   assert.ok(arrivals>=4*(6+7+15+16+17)&&bosses>=4)
+ }
+})
+
+test('sentries navigate past both the campfire and tent to build on every assigned forest entrance',()=>{
+ const mate=require('../teammates.js')
+ for(const seed of [10,42,86,138,203,209,235,285,308,315,343,444,477]){
+  const {g}=night(seed)
+  g.joinSquad([0,1,2,3].slice(0,1+g.gates.length))
+  g.prepare()
+  const update=mate.create(seed)
+  for(const [gate,m] of g.squad.slice(1).entries())
+   Object.assign(m,{gate,cpu:true,order:'guard',duty:'barricade',commander:0})
+  for(const target of [2,4]){
+   if(target===4){
+    g.t=WAVE_SECONDS
+    g.tick(1/30);g.enemies=[]
+   }
+   for(let i=0;i<300;i++){
+    const controls={0:{}}
+    update(g,1/30,controls)
+    g.tick(1/30,{},controls)
+   }
+   for(const m of g.squad.slice(1)){
+    const gate=g.gates[m.gate]
+    assert.ok(g.gateBlocked(gate)&&dist(m,gate)<3.3,'seed '+seed+', gate '+m.gate)
+    assert.equal(g.gateFence(gate).reinforcements,target,'seed '+seed+', gate '+m.gate)
+   }
+  }
  }
 })

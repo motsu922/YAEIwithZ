@@ -37,7 +37,48 @@ async function commit(uid,...writes){
  if(r.status!==403)throw Error(r.status+' '+await r.text())
  return false
 }
+async function cpuRules(){
+ const id=random()
+ const cpu=write=>JSON.parse(JSON.stringify(write).replaceAll('/zTeam','/zCpu'))
+ const fields={...survival(600,1,25,4),cpu:int(3)}
+ const publish=changes=>cpu(result(id,{...fields,...changes})),pair=cpu(own(id))
+ assert(!await commit(host,pair))
+ assert(!await commit(host,publish()))
+ assert(!await commit(null,pair,publish()))
+ assert(!await commit(host,own(id),publish()))
+ assert(!await commit(host,pair,result(id)))
+ for(const change of [
+  {cpu:undefined},{cpu:int(0)},{cpu:int(4)},{cpu:{doubleValue:2.1}},
+  {size:int(3)},{score:int(999)},{nickname:str('<test>')},{room:str(id)},
+  survival(180,1,2,4),survival(599,1,2,4),survival(601,0,2,4)
+ ])assert(!await commit(host,pair,publish(change)),JSON.stringify(change))
+ assert(await commit(host,pair,publish()))
+ const path='/zCpuScores/'+id,privatePath='/zCpuOwners/'+id
+ assert.equal((await read(score(id))).status,404)
+ assert.equal((await read(privatePath,host)).status,200)
+ assert.equal((await read(privatePath,guest)).status,403)
+ assert.equal((await read('/zCpuOwners?pageSize=1',host)).status,403)
+ assert.equal((await read('/zCpuScores?pageSize=26')).status,403)
+ assert.equal((await read('/zCpuScores?pageSize=25')).status,200)
+ const posted=await (await read(path)).json()
+ assert.equal(posted.fields.cpu.integerValue,'3')
+ assert(!JSON.stringify(posted).includes(host))
+ assert(!await commit(guest,cpu(rename(id,'Other'))))
+ assert(await commit(host,cpu(rename(id,'救助隊'))))
+ const edit=cpu(rename(id,'Team'))
+ edit.updateMask.fieldPaths.push('cpu');edit.update.fields.cpu=int(1)
+ assert(!await commit(host,edit))
+ assert(!await commit(guest,del(path),del(privatePath)))
+ assert(!await commit(host,del(path)))
+ assert(await commit(host,del(path),del(privatePath)))
+ for(const n of [1,2]){
+  assert(await commit(host,pair,publish({...survival(57,0,21,4),cpu:int(n)})))
+  assert(await commit(host,del(path),del(privatePath)))
+ }
+ console.log('OK: independent CPU board, 1-3 bots, composition locked, 600s rescue, ownership and deletion')
+}
 async function rules(){
+ await cpuRules()
  const id=random()
  assert(!await commit(null,own(id),result(id)))
  assert(!await commit(host,own(id,guest),result(id)))
@@ -49,7 +90,7 @@ async function rules(){
  noStamp.update.fields.at={timestampValue:'2020-01-01T00:00:00Z'}
  assert(!await commit(host,own(id),noStamp))
  for(const invalid of [
-  {uid:str(host)},{room:str(random())},{xHandle:str('No')},{nickname:str('<bad>')},
+  {cpu:int(2)},{uid:str(host)},{room:str(random())},{xHandle:str('No')},{nickname:str('<bad>')},
   {size:int(1)},{size:int(5)},{size:{doubleValue:2.1}},{score:int(5101)},
   {seconds:int(179),score:int(5090)},{seconds:int(181),score:int(5110)},
   {cleared:int(2),score:int(7600)},{kills:int(-1),score:int(4200)},

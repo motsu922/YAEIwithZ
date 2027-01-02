@@ -1,4 +1,4 @@
-// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--switch] [--webkit]
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--switch] [--webkit] [--cpu]
 // Default transport is BroadcastChannel. --rtc uses real data channels,
 // anonymous emulator identities and local Firestore rules on port 18533.
 // --relay requires TURN from the first offer and uses a loopback TURN server.
@@ -18,6 +18,8 @@ const background=process.argv.includes('--background')
 assert(!background||rtc,'Background test needs a local RTC server')
 const dropin=process.argv.includes('--dropin')
 assert(!dropin||rtc,'Drop-in requires --rtc and a fresh demo-yaei-z emulator')
+const cpu=process.argv.includes('--cpu')
+assert(!cpu||!dropin&&!background&&!process.argv.includes('--switch'),'Run CPU checks separately')
 const app='https://firestore.googleapis.com/v1/projects/yaei-wild-camp-922/databases/(default)/documents'
 const emulator='http://127.0.0.1:18533/v1/projects/demo-yaei-z/databases/(default)/documents'
 function fakeSession(){
@@ -44,17 +46,22 @@ async function setupRTC(page,relay){
    assert.equal(method,'POST')
    const {from}=JSON.parse(body).structuredQuery
    assert.equal(from.length,1)
-   assert(['zDropins','zTeamScores'].includes(from[0].collectionId))
-  }else if(/^\/zTeamScores\/[a-f0-9]{32}$/.test(path)){
+   assert(['zDropins',cpu?'zCpuScores':'zTeamScores'].includes(from[0].collectionId))
+  }else if(/^\/z(?:Team|Cpu)Scores\/[a-f0-9]{32}$/.test(path)){
    assert.equal(method,'GET')
   }else{
-   assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit'||path===':batchGet')
+   assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit'||path===':batchGet'||
+    /^\/z(?:Team|Cpu)Owners\/[a-f0-9]{32}$/.test(path)&&method==='GET')
    assert.equal(headers.Authorization,'Bearer '+identity.token)
   }
   requests++
   const r=await fetch(emulator+path,{method,headers,redirect:'error',
    body:body?.replaceAll('yaei-wild-camp-922','demo-yaei-z')})
-  return {status:r.status,body:await r.text()}
+  // Map returned document names back just as we map the request paths.
+  // The app validates both collection and Firebase project on leaderboard reads.
+  const text=await r.text()
+  return {status:r.status,body:path===':runQuery'||path.startsWith('/zCpuScores/')||path.startsWith('/zTeamScores/')
+   ?text.replaceAll('projects/demo-yaei-z/databases/', 'projects/yaei-wild-camp-922/databases/'):text}
  })
  await page.addInitScript(({app,identity,localServers})=>{
   window.fakeSession=identity
@@ -106,6 +113,8 @@ async function setupRTC(page,relay){
 }
 
 function mockConnection(){
+ const factory=createZScores
+ window.createZScores=()=>({...factory(),session:async()=>{throw Error('Offline')}})
  ZCoopNet.waiting=async()=>3
  ZCoopNet.open=async({mode,code,signal,onPeers,onMessage,onClose})=>{
   const slot=window.testSeat
@@ -167,7 +176,7 @@ async function main(){
     return route.abort()
    }
    if(dest.pathname.endsWith('/team-rank.js')){
-    if(rtc){
+    if(rtc||cpu){
      const response=await route.fetch()
      return route.fulfill({response,body:await response.text()+'\n;const finishTeam=ZTeamRank.finish;ZTeamRank.finish=(row,host)=>{window.teamResult={row,host};finishTeam(row,host)}'})
     }
@@ -195,7 +204,7 @@ async function main(){
   const context=await createContext()
   async function open(slot,href=url.href){
    // Opt-in preferences and previous solo runs must never leak between devices.
-   const ctx=(dropin||background||process.argv.includes('--switch'))&&slot?await createContext():context
+   const ctx=(dropin||background||cpu&&rtc||process.argv.includes('--switch'))&&slot?await createContext():context
    const page=await ctx.newPage()
    if(rtc)traffic.push(await setupRTC(page,relay))
    pages.push(page)
@@ -217,12 +226,26 @@ async function main(){
   }
   async function verifyResult(host,guest){
    if(!rtc)return
-   stage='real team score and read-only guest'
-   await host.waitForFunction(()=>JSON.parse(localStorage.getItem('yaeiwithz.v1.team.'+teamResult.row.id))?.pending===false)
-   for(const p of [host,guest]){
+   stage=cpu?'real CPU score and read-only guest':'real team score and read-only guest'
+   await host.waitForFunction(prefix=>JSON.parse(localStorage.getItem(prefix+teamResult.row.id))?.pending===false,
+    cpu?'yaeiwithz.v1.cpu.':'yaeiwithz.v1.team.')
+   if(cpu){
+    const row=await host.evaluate(()=>teamResult.row)
+    const response=await fetch(emulator+'/zCpuScores/'+row.id)
+    assert.equal(response.status,200)
+    const {fields}=await response.json()
+    for(const key of ['score','size','cpu'])assert.equal(Number(fields[key].integerValue),row[key])
+    assert.equal((await fetch(emulator+'/zTeamScores/'+row.id)).status,404)
+   }
+   for(const p of [host,guest].filter(Boolean)){
     await p.tap('#squadRanking')
-    await p.waitForFunction(()=>document.querySelector('#teamList').textContent.includes('Z-'+teamResult.row.id.slice(0,6).toUpperCase()))
+    await p.waitForFunction(()=>document.querySelector('#teamList').textContent.includes(teamResult.row.id.slice(0,6).toUpperCase()))
     assert.equal(await p.isVisible('#teamEditor'),p===host)
+    if(cpu){
+     assert.equal(await p.getAttribute('#teamCpuTab','aria-pressed'),'true')
+     assert((await p.innerText('#teamList')).includes(pages.length+'+'+(4-pages.length)))
+     if(p===host)await shot(host,'cpu-ranking')
+    }
     await p.tap('#teamClose')
    }
   }
@@ -235,6 +258,58 @@ async function main(){
    await Promise.all(pages.slice(0,n).map((p,id)=>p.waitForFunction(([id,n])=>
     document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
+  }
+  async function cpuMatch(host){
+   const humans=pages.length
+   stage='CPU squad: '+humans+' human(s)'
+   await host.tap(humans===1?'#squadCpu':'#squadFill')
+   await inGame(4)
+   await Promise.all(pages.map(p=>p.waitForFunction(n=>live.t>0&&
+    live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
+    document.querySelectorAll('#squadStrip > span.cpu[aria-label*="CPU"]').length===4-n,humans)))
+   stage='CPU movement and combat'
+   // Only the host places the target. Leave all players idle and verify that
+   // the simulated teammates move and score on every connected screen.
+   const positions=await host.evaluate(()=>{
+    live.enemies.length=0
+    const bots=live.squad.filter(m=>m.cpu),m=bots[0]
+    Object.assign(live.spawn('walker',m.x,m.z+2.2),{hp:1,cool:15})
+    return bots.map(({slot,x,z})=>({slot,x,z}))
+   })
+   await Promise.all(pages.map(p=>p.waitForFunction(spots=>
+    live.squad.some(m=>m.cpu&&m.kills>0)&&spots.some(o=>ZGame.dist(o,live.squad.find(m=>m.slot===o.slot))>.4),positions)))
+   await shot(pages.at(-1),humans===1?'cpu':'cpu-guest')
+   stage='dedicated CPU ranking'
+   await host.evaluate(mixed=>{
+    live.enemies.length=0
+    if(mixed)live.t=ZGame.SQUAD_SECONDS-.1
+    else for(const m of live.squad)Object.assign(m,{hp:0,down:1})
+   },humans>1)
+   const results=await Promise.all(pages.map(async p=>{
+    await p.waitForSelector('body[data-mode=squadEnd] #squadRanking')
+    assert.equal(await p.locator('#squadTallies > li.cpu').count(),4-humans)
+    assert.match(await p.innerText('#squadRanking'),/CPU/)
+    const {row,host:owner}=await p.evaluate(()=>teamResult)
+    assert.equal(owner,p===host)
+    assert.deepEqual(await p.evaluate(()=>[live.result,endCount,rankCalls,live.kills]),
+     [humans===1?'lose':'win',p===host?humans:1,0,row.kills])
+    assert.equal(row.size,4)
+    assert.equal(row.cpu,4-humans)
+    assert.equal(row.cleared,humans-1)
+    assert.equal(row.score,10*row.seconds+100*row.kills+2500*row.cleared)
+    return row
+   }))
+   for(const row of results)assert.deepEqual(row,results[0])
+   if(!rtc)assert.deepEqual(await host.evaluate(()=>{
+    const {id}=teamResult.row
+    return [JSON.parse(localStorage.getItem('yaeiwithz.v1.cpu.'+id))?.pending,localStorage.getItem('yaeiwithz.v1.team.'+id)]
+   }),[true,null])
+   await shot(host,'cpu-result')
+   await verifyResult(host,pages[1])
+   for(const p of pages.slice().reverse()){
+    await p.tap('#squadHome')
+    await p.waitForSelector('body[data-mode=intro] #squadOpen')
+   }
   }
   async function rescue(host){
    stage='still night after the solo rescue time'
@@ -476,8 +551,21 @@ async function main(){
    console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(pages.length-1)+', clock, loot, fire, movement, shared rescue and no solo ranking')
    return
   }
-  stage='private invitation'
   const host=await open(0)
+  if(cpu){
+   stage='local CPU team and voluntary exit'
+   await host.tap('#squadOpen')
+   assert.match(await host.innerText('#squadCpu'),/CPUと協力/)
+   await host.tap('#squadCpu')
+   await inGame(4)
+   await host.tap('#squadLeave')
+   await host.tap('#squadExit')
+   await host.tap('#squadOpen')
+   await cpuMatch(host)
+   assert.deepEqual(await host.evaluate(()=>opens),[])
+   await checkPeers([0])
+  }
+  stage='private invitation'
   await host.tap('#squadOpen')
   for(const id of ['#squadNotice','#squadDropNotice']){
    const text=await host.textContent(id)
@@ -500,6 +588,7 @@ async function main(){
   await host.tap('#squadHost')
   await host.tap('#squadCopy')
   assert(await host.isDisabled('#squadStart'))
+  assert(await host.isVisible('#squadFill'))
   const invitation=await host.inputValue('#squadLink')
   const code=new URL(invitation).hash.slice(7)
   assert.match(code,/^[0-9a-f]{32}$/)
@@ -556,8 +645,16 @@ async function main(){
   }else await guest.tap('#squadJoin')
   await host.waitForSelector('#squadStart:enabled')
   assert(await guest.isHidden('#squadStart'))
+  assert(await guest.isHidden('#squadFill'))
   await checkPeers([1,1])
   await shot(host,'invite')
+  if(cpu){
+   await cpuMatch(host)
+   await checkPeers([1,1])
+   assert.deepEqual(errors,[])
+   console.log(wk?'WebKit OK:':'Edge OK:','local 1+3, leave, private 2+2, CPU movement, kills, synced roster, dedicated CPU scores for defeat and rescue')
+   return
+  }
   stage='private game'
   await start(host,2)
   if(process.argv.includes('--switch')){
@@ -656,6 +753,7 @@ async function main(){
    assert(await p.isHidden('#squadCopy'))
   }
   if(rtc&&size===4)await host.waitForFunction(async()=>await ZCoopNet.waiting()===0,null,{polling:500})
+  assert.equal(await host.isVisible('#squadFill'),size<4)
   await shot(host,'match')
   stage='public game'
   await start(host,size)

@@ -8,7 +8,7 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[]},listeners={}
@@ -31,7 +31,7 @@ async function pair({holdInitial=false,publicMatch=false}={}){
    }}
   }}
   const controller=vm.runInNewContext(source,{
-   document,ZGame,ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
+   document,ZGame,ZTeammates:require('../teammates.js'),ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
    performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
@@ -61,7 +61,11 @@ async function pair({holdInitial=false,publicMatch=false}={}){
  }
  await host.api.connect({mode:publicMatch?'public':'private'})
  await guest.api.connect({mode:'join',code:'a'.repeat(32)})
- host.join();guest.join();host.api.start()
+ host.join();guest.join()
+ if(cpu){
+  guest.api.cpu();assert.equal(guest.playing,undefined)
+  host.api.cpu()
+ }else host.api.start()
  if(holdInitial)guest.receive(host.out.shift())
  else deliver(host,guest)
  assert.ok(host.playing&&guest.playing)
@@ -69,6 +73,80 @@ async function pair({holdInitial=false,publicMatch=false}={}){
  assert.equal(guest.game.p.slot,1)
  return {host,guest,step}
 }
+
+test('CPU seats use host simulation, do not require a channel and get their own leaderboard',async()=>{
+ const {host,guest,step}=await pair({cpu:true,holdInitial:true})
+ const g=host.game
+ for(const world of [g,guest.game]){
+  assert.deepEqual(Array.from(world.squad,m=>!!m.cpu),[false,false,true,true])
+ }
+ const z=g.squad[2].z
+ step(18,null)
+ assert.equal(g.t,0)
+ assert.equal(g.squad[2].z,z)
+ step(5)
+ // A downed host must not suppress bot actions, including medical aid.
+ Object.assign(g.squad[0],{hp:0,down:1,turn:0,x:0,z:6})
+ Object.assign(g.squad[2],{x:-1,z:6,vaccine:1})
+ g.enemies.length=0
+ step(215)
+ for(const world of [g,guest.game]){
+  assert.ok(world.squad[0].hp>0)
+  assert.equal(world.squad[2].vaccine,0)
+  assert.ok(world.squad[2].cpu)
+ }
+ assert.equal(g.p.slot,0);assert.equal(guest.game.p.slot,1)
+ assert.equal(host.sync,false)
+ const t=g.t
+ guest.hide(true);step(130,null)
+ assert.equal(g.t,t)
+ guest.hide(false);step(30)
+ assert.ok(g.t>t)
+ g.t=ZGame.SQUAD_SECONDS-1/60;step(2)
+ host.engine.finish();guest.engine.finish()
+ assert.equal(host.record.cpu,2)
+ assert.equal(host.record.size,4)
+ assert.equal(host.record.cleared,1)
+ assert.equal(host.submit,true)
+ assert.equal(guest.submit,false)
+ assert.deepEqual({...host.record},{...guest.record})
+})
+
+test('CPU fills nonconsecutive vacancies up to four and never waits for a bot acknowledgement',async()=>{
+ for(const seats of [[0],[0,2],[0,1,3],[0,1,2,3]]){
+  const sent=[],api={},rank={}
+  let onPeers,world
+  const net={open:async options=>{
+   onPeers=options.onPeers
+   return {slot:0,lock(){},close(){},send(to,data){sent.push({to,data});return true}}
+  }}
+  const ui={init:h=>Object.assign(api,h),lobby(){},play(){},hud(){},finish(){}}
+  const init=vm.runInNewContext(source,{
+   ZGame,ZTeammates:require('../teammates.js'),ZSquadUI:ui,ZCoopNet:net,
+   ZTeamRank:{init(){},finish:r=>Object.assign(rank,r)},AbortController,addEventListener(){},
+   performance:{now:()=>1000},crypto:{getRandomValues:arr=>arr.fill(502)},
+   createZScores:()=>({newId:()=>'a'.repeat(32)})
+  }).init
+  const engine=init({view:{obstacles:[]},standardize:()=>false,begin:g=>{world=g},emit(){},notify(){}})
+  if(seats.length>1){await api.connect({mode:'public'});onPeers(seats)}
+  api.cpu()
+  if(seats.length===4){assert.equal(world,undefined);continue}
+  assert.equal(world.squad.length,4)
+  assert.ok(world.squad.every(m=>!!m.cpu===!seats.includes(m.slot)))
+  assert.ok(sent.every(({to})=>to&&seats.includes(to)))
+  if(seats.length>1){
+   // Drop all remote humans while waiting for their very first input frame.
+   onPeers([0])
+   assert.equal(world.squad.length,5-seats.length)
+   assert.ok(world.squad.slice(1).every(m=>m.cpu))
+  }
+  engine.tick(1/60,{})
+  assert.ok(world.t>0)
+  engine.finish()
+  assert.equal(rank.cpu,4-seats.length)
+  assert.equal(rank.size,4)
+ }
+})
 
 test('both peers see the elite tell and the same cancellation, reinforcement, loot and kill',async()=>{
  for(const interrupt of [false,true]){

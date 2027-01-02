@@ -90,17 +90,21 @@ async function game(){
      const animate=rig.animate
      rig.animate=pose=>{
       const foot=animate(pose)
-      if(foot)contacts.push([live.t,foot])
+      if(foot)contacts.push([performance.now(),foot])
       return foot
      }
     }
     return render.call(this,renderer,scene,...args)
    }
    ZSound.play=(kind,pan,e,player)=>{
-    if(kind==='step')sounds.push([live.t,e?.foot])
+    if(kind==='step')sounds.push([performance.now(),e?.foot])
     return play(kind,pan,e,player)
    }
    document.querySelector('#start').click()
+  })
+  // Solo startup awaits room discovery before it creates the player.
+  await page.waitForSelector('body[data-mode=play] #hud')
+  await page.evaluate(()=>{
    Object.assign(live.p,{x:-2,z:3.9,inv:10})
    live.solids=[]
   })
@@ -110,6 +114,7 @@ async function game(){
   await page.keyboard.up('KeyD')
   const {sounds,contacts}=await page.evaluate(()=>({sounds,contacts}))
   assert(contacts.length>=2&&contacts.length<=4,'Expected about 3 contacts, got '+contacts.length)
+  assert(contacts.every(([time],i)=>!i||time>contacts[i-1][0]),'Expected distinct footfalls')
   assert.deepEqual(sounds,contacts,'Each step should sound once on the exact contact frame and side')
   await page.keyboard.press('Space')
   assert(await page.evaluate(()=>live.p.roll>0))

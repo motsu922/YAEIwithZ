@@ -49,6 +49,25 @@ test('no ambient loops play in the forest and hits on the fire still have a cue'
  assert.equal(sources.filter(src=>src.loop).length,0)
 })
 
+test('steps and axe swishes stay quiet while axe impacts keep their full punch',()=>{
+ const {api,ctx,sources}=mixer()
+ function peaks(name,event={},player=null){
+  ctx.currentTime+=.5
+  const start=sources.length
+  api.play(name,0,event,player)
+  return sources.slice(start).map(s=>(s.next.gain||s.next.next.gain).peak)
+ }
+ const walk=Math.max(...peaks('step')),run=Math.max(...peaks('step',{},{sprinting:true}))
+ assert(walk>0&&walk<.08&&run>walk&&run<.11)
+ for(const kind of ['walker','runner','brute']){
+  const [heel,scuff]=peaks('shuffle',{kind})
+  assert(heel>0&&heel<=(kind==='brute'?.12:.06)&&scuff>0&&scuff<=.04)
+ }
+ const swing=Math.max(...peaks('swing'))
+ assert(swing>0&&swing<=.25)
+ assert.deepEqual(peaks('hit'),[.45,.85])
+})
+
 test('each species has its own local sample, with pack suppression, paired spacing and muting',async()=>{
  const {api,ctx,sources}=mixer(true)
  await new Promise(done=>setImmediate(done))

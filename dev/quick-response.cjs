@@ -16,7 +16,8 @@ function setup(count=3){
  const [human,...bots]=g.squad
  Object.assign(human,{x:12,z:7})
  for(const m of bots)Object.assign(m,{cpu:true,x:2*m.slot,z:7,order:'guard',commander:0,duty:'none'})
- const drive=teammates.create(502,rules)
+ // The callers and couriers start with precise handoff quantities.
+ const drive=teammates.create(502,{...rules,supplyWave:()=>0})
  function step(n=1){
   for(let i=0;i<n;i++){
    const controls={0:{}},view=g.p

@@ -218,7 +218,7 @@ async function main(){
   await page.waitForFunction(()=>live.enemies.some(e=>e.elite))
   const boss=await page.evaluate(()=>live.enemies.filter(e=>e.elite).map(e=>e.elite))
   assert.equal(new Set(boss).size,1)
-  assert.equal(boss.length,boss[0]==='hound'?2:1)
+  assert.equal(boss.length,boss[0]==='hound'?3:1)
   await page.evaluate(()=>{
    live.enemies=[];live.p.inv=0;live.p.food=12
    live.spawn('runner',live.p.x+1,live.p.z)

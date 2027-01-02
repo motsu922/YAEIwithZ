@@ -118,8 +118,29 @@ test('malformed claims never grant a pack and letting a window expire grants not
  assert.deepEqual(p.supplyPicks,[])
 })
 
-test('closed games, CPUs, downed survivors and former occupants cannot claim',()=>{
- for(const state of [{cpu:true},{hp:0},{down:1},{feral:1},{eliminated:1}]){
+test('CPU picks use a separate two-item budget with the same deadlines and inventory',()=>{
+ const g=team(),[host,bot]=g.squad
+ bot.cpu=true
+ const before=stock(host)
+ g.select(bot)
+ assert.ok(pick(g,'rifle'))
+ assert.equal(pick(g,'rifle'),false)
+ assert.ok(pick(g,'ammo'))
+ assert.equal(pick(g,'wood'),false)
+ assert.deepEqual([bot.supplyPicks,bot.rounds,bot.ammo],[['rifle','ammo'],6,19])
+ assert.deepEqual(stock(host),before)
+ g.select(host)
+ at(g,WAVE_SECONDS)
+ g.select(bot)
+ assert.ok(pick(g,'wood'))
+ assert.equal(pick(g,'ammo',1),false)
+ assert.deepEqual(bot.supplyPicks,['wood'])
+ bot.down=1
+ assert.equal(pick(g,'ammo'),false)
+})
+
+test('closed games, downed survivors and former occupants cannot claim',()=>{
+ for(const state of [{hp:0},{down:1},{feral:1},{eliminated:1}]){
   const g=team(),p=g.p
   Object.assign(p,state)
   assert.equal(pick(g,'ammo',1),false)

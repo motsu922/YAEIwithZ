@@ -62,6 +62,33 @@ test('wave three surges before a team can clear each previous attack',()=>{
  }
 })
 
+test('the first boss waves soften the crowd around the fire and give longer bite warnings',()=>{
+ function rates(n,fire,kind){
+  const g=field(2)
+  g.t=(n-1)*WAVE_CYCLE+4
+  g.tick(dt)
+  g.enemies=[]
+  g.fire=fire
+  Object.assign(g.squad[0],{x:-1.8,z:8})
+  Object.assign(g.squad[1],{x:8,z:8})
+  const e=g.spawn(kind,-1.8,5.3)
+  g.tick(dt)
+  assert.ok(e.speed>0)
+  return e
+ }
+ let previous=0
+ for(let n=3;n<=8;n++){
+  const walker=rates(n,40,'walker'),fieldSpeed=rates(n,0,'walker').speed
+  const factor=walker.speed/fieldSpeed
+  const grace=Math.max(0,(7-n)/4)
+  assert.ok(Math.abs(factor-(.82-.14*grace))<1e-6)
+  assert.ok(n>7?factor>=previous-1e-6:factor>previous)
+  assert.ok(Math.abs(walker.wind-.76*(.70+.10*grace))<1e-6)
+  previous=factor
+  assert.ok(Math.abs(rates(n,40,'hound').speed/rates(n,0,'hound').speed-.82)<1e-6)
+ }
+})
+
 test('team waves continue past three and six minutes with increasing frequency',()=>{
  const waves=night(2,12*WAVE_CYCLE)
  // Compare complete cycles to avoid counting an extra burst in one interval.
@@ -71,7 +98,7 @@ test('team waves continue past three and six minutes with increasing frequency',
  assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
  for(const wave of [...middle,...late]){
   if(wave.frame%(WAVE_CYCLE*60)===SURGE_AT*60)assert.ok(wave.kinds.length>=4)
-  else assert.equal(wave.kinds.length,wave.pack?4:2)
+  else assert.equal(wave.kinds.length,wave.pack?5:2)
  }
 })
 

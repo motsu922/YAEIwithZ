@@ -275,6 +275,32 @@ test('a local pick during recruitment does not use an online supply or alter CPU
  for(const p of [host,guest])assert.ok(p.game.squad.every(m=>!m.supplyWave&&m.wood===1))
 })
 
+test('host issues and syncs two distinct supplies to every CPU without spending a human pick',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true})
+ for(const wave of [1,2]){
+  if(wave===2){
+   host.game.prepLeft=0
+   host.game.t=ZGame.WAVE_SECONDS
+  }
+  step(10)
+  for(const p of [host,guest]){
+   const [a,b,...bots]=p.game.squad
+   assert.equal(a.supplyWave,0)
+   assert.equal(b.supplyWave,0)
+   assert.equal(bots.length,2)
+   for(const m of bots){
+    assert.ok(m.cpu)
+    assert.equal(m.supplyWave,wave)
+    assert.equal(m.supplyPicks.length,2)
+    assert.equal(new Set(m.supplyPicks).size,2)
+    assert.ok(m.supplyPicks.every(kind=>Object.hasOwn(ZGame.supplyPacks,kind)))
+   }
+  }
+  const stock=p=>p.game.squad.map(m=>[...m.supplyPicks,m.ammo,m.wood,m.rounds,m.shells,m.flashbang,m.grenade,...m.arsenal])
+  assert.deepEqual(stock(guest),stock(host))
+ }
+})
+
 test('one starting vaccine per human and CPU on both screens, with no refills on roster refresh or resume',async()=>{
  const {host,guest,step}=await pair({cpu:true,preparing:true})
  step(6)
@@ -1266,7 +1292,7 @@ test('guest sees every elite, locked approach, pack and noninfectious down',asyn
  for(const kind of ['charger','spitter','guard','hound']){
   g.enemies.length=0
   const boss=g.spawn(kind,0,11)
-  if(kind==='hound')for(let i=1;i<3;i++)g.spawn(kind,3*i,11)
+  if(kind==='hound')for(let i=1;i<4;i++)g.spawn(kind,3*i,11)
   step(12)
   const remote=guest.game.enemies[0]
   assert.equal(remote.elite,kind)
@@ -1278,7 +1304,7 @@ test('guest sees every elite, locked approach, pack and noninfectious down',asyn
   }else if(kind==='guard'){
    assert.deepEqual(guest.game.squad.map(m=>m.flashbang).join(), '1,1')
   }else{
-   assert.equal(guest.game.enemies.filter(e=>e.elite==='hound').length,3)
+   assert.equal(guest.game.enemies.filter(e=>e.elite==='hound').length,4)
    g.enemies.length=1;g.p.hp=10;boss.x=0;boss.z=7
    step(50)
    for(const peer of [host,guest]){

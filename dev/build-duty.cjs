@@ -17,7 +17,8 @@ function camp({duty,wood=1,order='auto',at=30,count=1,field=false}={}){
  if(at===30)assert.equal(g.waves.breakLeft,10)
  // Isolate personal stock from gathering, ammunition trading and refuelling.
  if(!field){g.items=[];g.fire=70}
- const update=teammates.create(502,rules)
+ // Keep the fixture's finite wood budget, including the no-stock case.
+ const update=teammates.create(502,{...rules,supplyWave:()=>0})
  const step=(frames=1)=>{
   for(let n=0;n<frames;n++){
    const controls={0:{}},selected=g.p

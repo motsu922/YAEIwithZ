@@ -9,11 +9,11 @@ function checkWave(enemies,size,due,wave=1){
  if(!due){assert.equal(elites.length,0);return}
  const groups=new Set(elites.map(e=>e.elite))
  assert.equal(groups.size,wave>=5?2:1)
- assert.equal(enemies.length,groups.has('hound')?size+groups.size:size)
+ assert.equal(enemies.length,groups.has('hound')?size+1+groups.size:size)
  for(const type of groups){
   assert.ok(types.includes(type))
   const pack=type==='hound',members=elites.filter(e=>e.elite===type)
-  assert.equal(members.length,pack?size+1:1)
+  assert.equal(members.length,pack?size+2:1)
   for(const e of members){
    assert.equal(e.kind,pack?'runner':'brute')
    assert.equal(e.max,Math.round(hp[type]*(pack?1:size)*(1+.16*Math.max(0,wave-3))))
@@ -151,14 +151,14 @@ test('the first night telegraphs one solo boss at 116s, and dawn still rescues a
   }
   g.enemies=g.enemies.filter(e=>e.elite)
   if(!g.enemies.length)continue
-  assert.equal(g.enemies.length,1)
+  assert.equal(g.enemies.length,warning==='hound'?2:1)
   const [enemy]=g.enemies
   if(!arrived){
    assert.ok(Math.abs(g.t-116)<=dt)
    assert.equal(enemy.elite,warning)
    assert.equal(count(warning+'Arrive'),1)
    arrived=enemy
-   enemy.stun=DAY // Isolate dawn eligibility from attacks.
+   for(const member of g.enemies)member.stun=DAY // Isolate dawn eligibility from attacks.
   }
   assert.equal(enemy,arrived)
  }
@@ -167,7 +167,7 @@ test('the first night telegraphs one solo boss at 116s, and dawn still rescues a
  assert.equal(g.result,'win')
 })
 
-test('all five first-night draws have reduced health and speed, a single hound or a flash for the guard',()=>{
+test('all five first-night draws have reduced health and speed, a pair of hounds or a flash for the guard',()=>{
  const seen=new Set()
  for(let i=1;i<=64&&seen.size<types.length;i++){
   const {g,step}=field(1,[],i*71837)
@@ -183,11 +183,12 @@ test('all five first-night draws have reduced health and speed, a single hound o
   }
   assert.equal(g.omen,null)
   const bosses=g.enemies.filter(e=>e.elite)
-  assert.equal(bosses.length,1)
-  const [boss]=bosses
-  assert.equal(boss.elite,elite)
-  assert.equal(boss.max,Math.round(hp[elite]*.65))
-  assert.equal(boss.pace,solo(2).spawn(elite,0,11).pace*.85)
+  assert.equal(bosses.length,elite==='hound'?2:1)
+  for(const boss of bosses){
+   assert.equal(boss.elite,elite)
+   assert.equal(boss.max,Math.round(hp[elite]*.65))
+   assert.equal(boss.pace,solo(2).spawn(elite,0,11).pace*.85)
+  }
   assert.equal(g.p.flashbang,Number(elite==='guard'))
   assert.equal(g.p.vaccine,0)
  }
@@ -230,7 +231,7 @@ test('blocked first-night arrivals retry the announced boss at the next opening'
  assert.ok(!g.omen&&!g.enemies.some(e=>e.elite))
  g.solids=original
  step(4*60)
- assert.deepEqual(g.enemies.filter(e=>e.elite).map(e=>e.elite),[expected])
+ assert.deepEqual(g.enemies.filter(e=>e.elite).map(e=>e.elite),expected==='hound'?[expected,expected]:[expected])
 })
 
 test('teams face one group in W3–4 and two each wave from W5',()=>{
@@ -550,7 +551,7 @@ test('a scheduled pack gives one reward only after the final hound dies',()=>{
  }
  assert.ok(g)
  const pack=g.enemies.slice(),existing=new Set(g.items)
- assert.equal(pack.length,4)
+ assert.equal(pack.length,5)
  for(const [index,e] of pack.entries()){
   Object.assign(e,{hp:1,x:0,z:7.5})
   g.p.cool=0

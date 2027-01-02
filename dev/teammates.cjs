@@ -28,6 +28,91 @@ function setup(battle=true){
  return {g,human,bot,events,run,update}
 }
 
+test('the host grants each CPU two distinct opening packs without spending the human budget',()=>{
+ const g=rules.start([],502)
+ g.joinSquad([0,1,2,3])
+ g.prepare()
+ g.items=[]
+ const [human,...bots]=g.squad
+ for(const m of bots)m.cpu=true
+ const drive=cpu.create(502,rules)
+ const requests=[]
+ const act=(key,arg)=>{
+  if(key==='supply')requests.push([g.p.slot,arg.wave,arg.kind])
+  return g.action(key,arg)
+ }
+ drive(g,0,{},act)
+ assert.deepEqual(requests,[])
+ drive(g,1/60,{},act)
+ assert.equal(g.p,human)
+ assert.deepEqual(bots.map(m=>m.supplyPicks),[['shotgun','flashbang'],['rifle','ammo'],['shotgun','wood']])
+ assert.deepEqual(g.squad.map(m=>[m.ammo,m.shells,m.rounds,m.flashbang,m.wood]),[
+  [7,0,0,0,1],[7,6,0,2,1],[19,3,6,0,1],[7,6,0,0,4]
+ ])
+ assert.deepEqual(human.supplyPicks,[])
+ assert.ok(g.action('supply',{wave:1,kind:'grenade'}))
+ assert.ok(g.action('supply',{wave:1,kind:'wood'}))
+ bots[1].order='guard'
+ g.prepLeft=0
+ drive(g,1/60,{},act)
+ assert.equal(requests.length,6,'No repeat requests on order changes or the opening calm')
+})
+
+test('a worker can spend issued wood on construction without any loose logs or human donations',()=>{
+ const {g,bot,human,run}=setup(false)
+ Object.assign(bot,{duty:'trap',wood:0})
+ g.prepare()
+ run(530)
+ assert.deepEqual(bot.supplyPicks,['wood','shotgun'])
+ assert.equal(g.traps[0]?.kind,'stake')
+ assert.deepEqual([bot.wood,human.wood,g.looted],[rules.supplyPacks.wood-1,1,0])
+})
+
+test('new waves refill shortages once through the same action, even after a partial selection',()=>{
+ const {g,bot,update}=setup(false)
+ update(g,1/60,{})
+ Object.assign(bot,{grenade:0,ammo:1})
+ g.t=rules.WAVE_SECONDS
+ g.tick(1/60)
+ assert.equal(rules.supplyWave(g),2)
+ update(g,1/60,{})
+ assert.deepEqual(bot.supplyPicks,['ammo','grenade'])
+ assert.equal(bot.ammo,1+rules.supplyAmmo.ammo)
+ g.t=rules.WAVE_CYCLE
+ g.tick(1/60)
+ update(g,1/60,{})
+ assert.equal(bot.grenade,1)
+ assert.equal(bot.ammo,1+rules.supplyAmmo.ammo)
+ g.t=rules.WAVE_CYCLE+rules.WAVE_SECONDS
+ g.tick(1/60)
+ bot.flashbang=0
+ g.select(bot)
+ assert.ok(g.action('supply',{wave:3,kind:'wood'}))
+ g.select(g.squad[0])
+ update(g,1/60,{})
+ assert.deepEqual(bot.supplyPicks,['wood','flashbang'])
+ assert.deepEqual([bot.supplyWave,bot.flashbang,bot.wood],[3,2,4])
+})
+
+test('the CPU waits for revival, and never claims outside the shared window',()=>{
+ const {g,bot,update}=setup(false)
+ const actions=[]
+ const act=(key,arg)=>{
+  if(key==='supply')actions.push(arg.kind)
+  return g.action(key,arg)
+ }
+ Object.assign(bot,{hp:0,down:1})
+ update(g,1/60,{},act)
+ assert.deepEqual(actions,[])
+ Object.assign(bot,{hp:35,down:0,riseLeft:1})
+ update(g,1/60,{},act)
+ assert.deepEqual(actions,['shotgun','flashbang'])
+ const battle=setup()
+ battle.update(battle.g,1/60,{},act)
+ assert.equal(actions.length,2)
+ assert.equal(battle.bot.supplyWave,0)
+})
+
 test('CPU escorts hold fire while stragglers withdraw during the calm',()=>{
  const {g,bot,events,run}=setup(false)
  const e=g.spawn('walker',bot.x,bot.z+2)

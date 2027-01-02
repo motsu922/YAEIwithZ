@@ -298,6 +298,33 @@ async function main(){
    assert.equal(await page.textContent('#vaccine b'),'×1')
   }
   const marker=id=>'#squadCasualties > .casualty[data-slot="'+id+'"]'
+  async function cpuSupplies(screens,wave){
+   stage='WAVE '+wave+' CPU supply picks on '+screens.length+' screen(s)'
+   const selections=await Promise.all(screens.map(async page=>{
+    await page.waitForFunction(([n,w])=>{
+     if(document.body.dataset.mode!=='play'||!window.live?.squad||ZGame.supplyWave(live)!==w)return false
+     const bots=live.squad.filter(m=>m.cpu)
+     return bots.length===4-n&&bots.every(m=>m.supplyWave===w&&m.supplyPicks.length===2&&
+      document.querySelectorAll('#supplyRoster [data-picker="'+m.slot+'"] i[data-kind]').length===2)
+    },[screens.length,wave],{timeout:9000})
+    const rows=await page.evaluate(()=>live.squad.map(m=>{
+     const row=document.querySelector('#supplyRoster [data-picker="'+m.slot+'"]')
+     const icons=[...row.querySelectorAll('i[data-kind]')].filter(el=>el.getClientRects().length)
+     return {slot:m.slot,cpu:!!m.cpu,name:row.innerText,kinds:icons.map(el=>el.dataset.kind),picks:m.supplyPicks}
+    }).sort((a,b)=>a.slot-b.slot))
+    assert.deepEqual(rows.map(r=>r.slot),[0,1,2,3])
+    for(const row of rows){
+     assert.equal(row.cpu,row.slot>=screens.length)
+     assert.deepEqual(row.kinds,row.picks,'Visible supplies must match the inventory record for that seat')
+     if(row.cpu){
+      assert.match(row.name,/CPU/i)
+      assert.equal(new Set(row.picks).size,2,'Each CPU must receive two different supplies')
+     }else assert.deepEqual(row.picks,[],'CPU picks must not use a human choice')
+    }
+    return rows.map(r=>r.picks)
+   }))
+   for(const choices of selections)assert.deepEqual(choices,selections[0],'Host and guest must see the same CPU choices')
+  }
   async function cpuAmmo(page){
    stage='CPU-only quick request for pistol ammo'
    await page.tap('#squadSignal:enabled')
@@ -543,6 +570,8 @@ async function main(){
    await host.tap(humans===1?'#squadCpu':'#squadFill')
    if(humans===1)await host.tap('#squadCpuLocal')
    await inGame(4)
+   await cpuSupplies(pages,1)
+   if(humans===2)await shot(pages[1],'cpu-supplies-guest')
    await Promise.all(pages.map(p=>p.waitForSelector('#squadSignal:enabled')))
    await Promise.all(pages.map(p=>p.waitForFunction(n=>live.t>0&&
     live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
@@ -653,13 +682,14 @@ async function main(){
       if(kind==='hound'){
        live.spawn(kind,1.22,2.98)
        live.spawn(kind,3.67,3.48)
+       for(let i=3;i<live.squad.length+2;i++)live.spawn(kind,1.5*(i-3)+.1,1.2)
        for(const enemy of live.enemies)enemy.cool=8
       }
       for(const enemy of live.enemies)enemy.fixture=true
      },kind)
      await Promise.all(pages.map(p=>p.waitForFunction(kind=>{
       const pack=live.enemies.filter(e=>e.elite===kind)
-      if(kind==='hound')return pack.length===3
+      if(kind==='hound')return pack.length===live.squad.length+2
       return pack.length===1&&(kind==='guard'||pack[0].cast>0&&pack[0].cast<1.4)
      },kind)))
      await host.waitForTimeout(330)
@@ -918,6 +948,7 @@ async function main(){
      assert.ok(await page.isHidden('#squadLobby'))
      assert.ok(await page.isVisible('#hud'))
      assert.equal(await page.evaluate(()=>publicGate.opened),false)
+     await cpuSupplies([page],1)
      await page.evaluate(()=>{publicGate.run=live;publicGate.release()})
      stage='online roster appears without interrupting CPU play'
      await page.waitForFunction(()=>publicGate.opened&&document.querySelector('#waveBack b')?.textContent==='1/4')
@@ -926,7 +957,10 @@ async function main(){
       return [publicGate.roomFrames,publicGate.run===live,document.body.dataset.mode]
      }),[0,true,'play'])
      assert.ok(await page.isHidden('#squadLobby'))
-    }else await page.tap('#squadTrain')
+    }else{
+     await page.tap('#squadTrain')
+     await cpuSupplies([page],1)
+    }
     await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
     await starterVaccine(page)
@@ -939,6 +973,7 @@ async function main(){
      live.t=29.98
     })
     await page.waitForFunction(()=>live.waves.cleared===1&&live.waves.breakLeft>0)
+    await cpuSupplies([page],2)
     assert.equal(await page.innerText('#clock'),'休憩')
     assert.equal(await page.isVisible('#waveTitle'),false)
     if(publicMatch){
@@ -1056,6 +1091,7 @@ async function main(){
    await host.tap('#squadCpu')
    await host.tap('#squadCpuLocal')
    await inGame(4)
+   await cpuSupplies([host],1)
    await cpuAmmo(host)
    await host.tap('#squadLeave')
    await host.tap('#squadExit')

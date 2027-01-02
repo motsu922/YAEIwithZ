@@ -246,7 +246,7 @@ test('A quieter first night delays runners and phases out the extra preparation 
   const early = night(1), mid = night(25), last = night(50)
   assert.ok(Math.abs(early.first - 9) <= dt && Math.abs(last.first - 5) <= dt)
   assert.ok(early.runner >= 62 && early.runner <= 62 + dt)
-  assert.equal(early.count, 42)
+  assert.equal(early.count, 61)
   assert.ok(early.first > mid.first && mid.first > last.first)
   assert.ok(early.count < mid.count && mid.count < last.count)
 })

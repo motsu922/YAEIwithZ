@@ -48,8 +48,9 @@ test('ammo gifts move one unit per tap without granting the matching gun',()=>{
 test('only the finishing player earns each kill, including multiple victims of one grenade',()=>{
  const {g,team:[a,b]}=field()
  assert.deepEqual([a.kills,b.kills,g.kills],[0,0,0])
- g.spawn('walker',1,6)
+ const tank=g.spawn('brute',1,6)
  g.action('attack',Math.PI/2)
+ assert.ok(tank.hp>0&&tank.hp<tank.max)
  assert.deepEqual([a.kills,b.kills,g.kills],[0,0,0])
  g.spawn('runner',-1,7)
  g.select(b);g.action('grenade')

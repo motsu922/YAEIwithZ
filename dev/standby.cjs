@@ -260,7 +260,8 @@ test('the first surge sends separate approaches while keeping eight metres from 
   }
   g.t=SURGE_AT-dt
   g.tick(dt)
-  assert.equal(g.enemies.length,8)
+  assert.equal(g.enemies.length,12)
+  assert.ok(g.enemies.slice(8).every(e=>e.kind==='walker'&&!e.elite))
   assert.ok([2,3].includes(g.gates.length))
   assert.deepEqual(new Set(g.enemies.map(e=>e.entry)),new Set(g.gates),'the surge uses every fixed entrance')
  }

@@ -22,7 +22,7 @@ function mixer(){
    return {duration:n/rate,sampleRate:rate,getChannelData:i=>data[i]}
   }
   createBufferSource(){
-   const src=node({playbackRate:param(),start(t,offset){this.offset=offset},stop(t){this.end=t}})
+   const src=node({playbackRate:param(),start(t,offset){this.time=t;this.offset=offset},stop(t){this.end=t}})
    sources.push(src)
    return src
   }
@@ -72,4 +72,49 @@ test('a late join seeks into the warning, repeated calls never stack, muting and
   assert(src.end<3.05)
   src.onended()
  }
+})
+
+test('paired bosses share one timing cue, but occupy distinct positions in the stereo field',()=>{
+ const {api,sources,panners}=mixer()
+ const pair={elite:'hound',remaining:2.25,partner:{elite:'guard',heading:Math.PI/2}}
+ const count=sources.length
+ assert(api.play('omen',-.75,pair))
+ assert(!api.play('omen',-.75,pair))
+ assert.equal(sources.length,count+2)
+ const [a,b]=sources.slice(-2)
+ assert.notEqual(a.buffer,b.buffer)
+ assert.deepEqual(panners.slice(-2).map(x=>x.pan.value),[-.75,.86])
+ assert.equal(a.offset,1.25)
+ assert.equal(a.offset,b.offset)
+ assert(a.next.gain.target<.29&&a.next.gain.target>b.next.gain.target&&b.next.gain.target>0)
+ api.mute(true)
+ assert.equal(a.next.gain.target,0)
+ assert.equal(b.next.gain.target,0)
+ assert.equal(a.end,b.end)
+ api.mute(false)
+ assert(api.play('omen',0,{...pair,partner:null}))
+ assert.equal(sources.length,count+3)
+ assert.equal(sources.at(-1).next.gain.target,.29)
+})
+
+test('8.5 second approach hints at each boss, falls silent, then returns at full bandwidth',()=>{
+ const {api,sources}=mixer()
+ const pair={elite:'hound',remaining:8.5,partner:{elite:'charger',heading:-Math.PI/2}}
+ const count=sources.length
+ assert(api.play('omen',.6,pair))
+ assert.equal(sources.length,count+4)
+ const ordered=sources.slice(count).sort((a,b)=>a.time-b.time)
+ for(let i=0;i<2;i++){
+  const hint=ordered[i],near=ordered[i+2]
+  assert.equal(hint.buffer,near.buffer)
+  assert.equal(hint.next.type,'lowpass')
+  assert(hint.next.next.gain.target<near.next.gain.target*.25)
+  assert.equal(near.time-hint.time,5)
+  assert(hint.time+hint.buffer.duration/hint.playbackRate.value<near.time-1)
+  assert.equal(near.time+near.buffer.duration,3+8.5)
+  hint.onended()
+ }
+ assert(!api.play('omen',.6,pair))
+ api.stopOmen()
+ assert(ordered[2].end<ordered[2].time&&ordered[3].end<ordered[3].time)
 })

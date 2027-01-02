@@ -288,14 +288,14 @@ test('CPU teams continue beyond 600s, accelerating each wave and recycling the b
    for(const e of g.enemies){
     if(e.elite)special.add(e.elite)
     if(wave===1)assert.equal(e.kind,'walker')
-    if(wave<4)assert.notEqual(e.kind,'brute')
+    if(wave<3)assert.notEqual(e.kind,'brute')
    }
    // Isolate the spawn schedule from AI combat and the crowd cap.
    g.enemies.length=0
   }
   assert.equal(events.filter(e=>e.type==='surge').length,1)
   assert.ok(late>=total*.6,'most of every wave arrives during the last ten seconds')
-  assert.equal(special.size,wave%5===0?1:0)
+  assert.equal(special.size,wave>=5?2:wave>=3?1:0)
   bosses.push(...special)
   bursts.push(groups)
   assert.equal(events.filter(e=>e.type==='roar').length,1)
@@ -307,7 +307,7 @@ test('CPU teams continue beyond 600s, accelerating each wave and recycling the b
   lastPressure=g.pressure
  }
  assert.equal(new Set(bosses.slice(0,5)).size,5)
- assert.equal(bosses.length,6)
+ assert.equal(bosses.length,56)
  assert.ok(bursts[0]<bursts[9]&&bursts[9]<bursts[29])
  assert.ok(g.t>600)
 })
@@ -319,7 +319,8 @@ test('late waves respect the crowd cap and do not replace a living boss',()=>{
  for(let i=0;i<59;i++)g.spawn('walker',i%10-5,-12-Math.floor(i/10))
  step(g,211)
  assert.equal(g.enemies.length,60)
- assert.deepEqual(g.enemies.filter(e=>e.elite),[boss])
+ assert.ok(g.enemies.includes(boss))
+ assert.equal(new Set(g.enemies.filter(e=>e.elite).map(e=>e.elite)).size,3)
 })
 
 test('both weapons drop more often on higher waves, and a real pickup equips each',()=>{
@@ -338,9 +339,10 @@ test('both weapons drop more often on higher waves, and a real pickup equips eac
     if(!p.arsenal.includes(box.weapon)){
      const index=g.items.indexOf(box)
      g.items.splice(index,1);g.items.unshift(box)
-     const {x,z}=p
+     const {x,z}=p,stock=()=>[p.ammo,p.wood,p.meal,p.oil,p.kit,p.vaccine],before=stock()
      Object.assign(p,{x:box.x,z:box.z,work:0})
      g.action('use')
+     assert.deepEqual(stock(),before,'weapon drops must not refill camp supplies')
      Object.assign(p,{x,z,work:0})
      assert.ok(p.arsenal.includes(box.weapon))
      assert.ok(p[box.weapon==='rifle'?'rounds':'shells']>0)
@@ -362,7 +364,7 @@ test('restocking a full map evicts only stale combat drops',()=>{
  const fieldItems=g.items.slice()
  const site=g.items.shift()
  const p=g.p
- for(let i=0;i<100;i++){
+ for(let i=0;i<300;i++){
   g.enemies.length=0
   p.grenade=1;p.flashCd=0
   for(let j=0;j<20;j++)g.spawn('walker',p.x+1,p.z+.3)
@@ -401,4 +403,62 @@ test('a CPU can revive a survivor and keep playing after the last human turns, u
  bot.hp=0
  g.tick(dt)
  assert.equal(g.result,'lose')
+})
+
+test('starting at the second break, spent camp supplies return out in the woods',()=>{
+ const g=field(),camp=g.items.splice(0,4),untouched=g.items.slice()
+ const repeated=()=>g.items.filter(i=>!untouched.includes(i))
+ g.t=WAVE_SECONDS-dt;g.tick(dt)
+ assert.equal(repeated().length,4)
+ for(const [i,site] of repeated().entries())assert.ok(dist(site,camp[i])<.01)
+ g.items=untouched.slice()
+ g.t=WAVE_CYCLE+WAVE_SECONDS-dt;g.tick(dt)
+ assert.equal(repeated().length,4)
+ assert.deepEqual(repeated().map(i=>i.kind),camp.map(i=>i.kind))
+ for(const i of repeated())assert.ok(dist(i,g.fireplace)>8)
+ assert.ok(untouched.every(i=>g.items.includes(i)))
+})
+
+test('fighting within the fire ring pays much less than leaving it, in solo and co-op',()=>{
+ for(const create of [()=>start(),field]){
+  function rate(x,z){
+   const g=create(),p=g.p
+   Object.assign(p,{x,z})
+   let supplies=0
+   for(let i=0;i<300;i++){
+    g.enemies.length=g.items.length=0
+    p.grenade=1;p.flashCd=0
+    for(let j=0;j<20;j++)g.spawn('walker',x+1,z+.3)
+    g.action('grenade')
+    supplies+=g.items.filter(i=>i.kind==='ammo'||i.kind==='kit').length
+   }
+   assert.equal(g.kills,6000)
+   return supplies/g.kills
+  }
+  const camp=rate(0,4),remote=rate(18,16)
+  assert.ok(camp>.018&&camp<.043)
+  assert.ok(remote>.06&&remote<.10&&remote>camp*1.7)
+ }
+})
+
+test('a WAVE 3 stake catches up to four clustered attackers and draws their followers',()=>{
+ const g=field(),p=g.p
+ Object.assign(p,{x:0,z:8,a:0})
+ g.t=2*WAVE_CYCLE
+ g.action('trap')
+ step(g,192)
+ const stake=g.traps[0]
+ assert.equal(stake.hp,5)
+ step(g,19)
+ g.enemies.length=0
+ const group=[]
+ for(let i=0;i<5;i++)group.push(g.spawn('walker',stake.x+.2*i,stake.z+.5))
+ const far=g.spawn('walker',stake.x+8,stake.z)
+ step(g,1)
+ assert.equal(stake.hp,4)
+ assert.equal(stake.cd,.45)
+ assert.equal(g.kills,4)
+ assert.equal(p.kills,4)
+ assert.ok(group[4].distraction)
+ assert.ok(!far.distraction)
 })

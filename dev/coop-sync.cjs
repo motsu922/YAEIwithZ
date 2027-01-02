@@ -381,32 +381,90 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
  }
 })
 
-test('the host shares one WAVE 5 omen and its timing before the predicted boss arrives',async()=>{
+test('single and paired omens continue from the last five break seconds to arrival on both screens',async()=>{
  const {host,guest,step}=await pair()
  step(12)
  const worlds=[host.game,guest.game]
- host.game.t=4*ZGame.WAVE_CYCLE-.1
- step(3)
- for(const world of worlds)assert.ok(!world.omen)
- step(12)
- const {elite,heading,flashes}=host.game.omen
- assert.ok(Number.isFinite(heading))
- assert.ok(flashes.length===2||flashes.length===3)
- assert.ok(flashes.every((t,i)=>t>0&&t<(i?flashes[i-1]:ZGame.WAVE_CALM)))
- for(let i=0;i<33;i++){
-  for(const world of worlds){
-   assert.equal(world.omen.elite,elite)
-   assert.equal(world.omen.heading,heading)
-   assert.deepEqual([...world.omen.flashes],[...flashes])
-   assert.ok(Math.abs(world.omen.left-(ZGame.WAVE_CALM-.15-i/10))<.001)
-   assert.ok(!world.enemies.some(e=>e.elite))
+ for(const wave of [3,4,5,6]){
+  host.game.enemies.length=0
+  host.game.t=(wave-1)*ZGame.WAVE_CYCLE-5.1
+  step(3)
+  for(const world of worlds)assert.ok(!world.omen)
+  step(12)
+  const {elite,heading,flashes,partner}=host.game.omen
+  assert.ok(Number.isFinite(heading))
+  assert.equal(!!partner,wave>=5)
+  const expected=new Set([elite])
+  if(partner){
+   assert.ok(Number.isFinite(partner.heading))
+   assert.notEqual(partner.elite,elite)
+   expected.add(partner.elite)
   }
-  step(6)
+  assert.ok(flashes.length===2||flashes.length===3)
+  assert.ok(flashes.every((t,i)=>t>0&&t<(i?flashes[i-1]:ZGame.OMEN_SECONDS)))
+  for(let i=0;i<83;i++){
+   for(const world of worlds){
+    assert.equal(world.waves.number,i<49?wave-1:wave)
+    assert.equal(world.omen.elite,elite)
+    assert.equal(world.omen.heading,heading)
+    assert.equal(world.omen.partner?.elite,partner?.elite)
+    assert.equal(world.omen.partner?.heading,partner?.heading)
+    assert.deepEqual([...world.omen.flashes],[...flashes])
+    assert.ok(Math.abs(world.omen.left-(8.35-i/10))<.001)
+    assert.ok(!world.enemies.some(e=>e.elite))
+   }
+   step(6)
+  }
+  step(9)
+  for(const world of worlds){
+   assert.ok(!world.omen)
+   assert.deepEqual(new Set(world.enemies.map(e=>e.elite).filter(Boolean)),expected)
+  }
  }
- step(9)
- for(const world of worlds){
+})
+
+test('longer omens use a separate field while legacy fifth-wave warnings remain readable',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ for(const wave of [3,5,6]){
+  host.game.t=(wave-1)*ZGame.WAVE_CYCLE
+  step(3,{},false,true)
+  const state=host.out.shift()
+  const {elite,heading,flashes,left}=host.game.omen
+  assert.equal(state.omen,undefined)
+  assert.deepEqual(state.approach,[left,elite,heading,...flashes])
+  assert.equal(!!state.omenPartner,wave>=5)
+  delete state.omenPartner
+  delete state.approach
+  if(wave===5)state.omen=[elite,heading,2.5,1.5,.5]
+  guest.receive(state)
+  assert.equal(guest.game.omen?.elite,wave===5?elite:undefined)
+  if(wave===5)assert.equal(guest.game.omen.left,guest.game.waves.calm)
+  assert.ok(!guest.game.omen?.partner)
+ }
+})
+
+test('a surviving guard and a whole pack leave one boss slot on both screens',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game
+ g.spawn('guard',-8,4)
+ for(let i=0;i<3;i++)g.spawn('hound',8,i*2)
+ g.t=4*ZGame.WAVE_CYCLE
+ step(6)
+ const incoming=g.omen.elite
+ assert.ok(!['hound','guard'].includes(incoming))
+ for(const world of [g,guest.game]){
+  assert.equal(world.omen.elite,incoming)
+  assert.ok(!world.omen.partner)
+ }
+ step(210)
+ g.t=5*ZGame.WAVE_CYCLE
+ step(6)
+ for(const world of [g,guest.game]){
   assert.ok(!world.omen)
-  assert.ok(world.enemies.some(e=>e.elite===elite))
+  const types=world.enemies.map(e=>e.elite).filter(Boolean)
+  assert.deepEqual(types.sort(),['guard','hound','hound','hound',incoming].sort())
  }
 })
 
@@ -442,7 +500,8 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
    assert.equal(peer.game.squad[1].kills,1)
    assert.equal(peer.game.kills,1)
    const drops=Array.from(peer.game.items.slice(before),i=>i.kind)
-   assert.deepEqual(drops.filter(kind=>kind!=='cache'),['ammo','kit'])
+   assert.equal(drops.length,1)
+   assert.ok(['ammo','kit','cache'].includes(drops[0]))
    assert.deepEqual(drops,Array.from(g.items.slice(before),i=>i.kind))
   }
  }
@@ -660,6 +719,39 @@ test('the late pack and its sound cue cross the network once per wave, from the 
   step(10)
   assert.equal(host.surges,n+1)
   assert.equal(guest.surges,n+1)
+ }
+})
+
+test('item deltas mark dropped guns at pickup range without marking regular supplies',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game,m=g.squad[1],box=g.items.find(i=>i.weapon)
+ const rifle={id:9001,kind:'cache',x:m.x-.3,y:m.y,z:m.z,weapon:'rifle',dropped:true}
+ const shotgun={...rifle,id:9002,x:m.x-1,weapon:'shotgun'}
+ g.items.push(rifle,shotgun)
+ step(3,{},false,true)
+ const state=host.out.shift()
+ assert.equal(state.items.find(row=>row[0]===box.id).length,5)
+ guest.receive(state)
+ assert.ok(!guest.game.items.find(i=>i.id===box.id).dropped)
+ assert.equal(guest.game.near.id,rifle.id)
+ assert.equal(guest.game.near.weapon,'rifle')
+ assert.equal(guest.game.near.dropped,true)
+ step(3,{},false,true)
+ const delta=host.out.shift()
+ assert.equal(delta.items,undefined)
+ guest.receive(delta)
+ assert.equal(guest.game.near.weapon,'rifle')
+ const supplies=m=>[m.ammo,m.meal,m.wood,m.kit,m.vaccine],before=supplies(m)
+ guest.game.action('use')
+ step(6)
+ for(const world of [g,guest.game]){
+  assert.ok(!world.items.some(i=>i.id===rifle.id))
+  assert.ok(world.squad[1].arsenal.includes('rifle'))
+  assert.deepEqual(supplies(world.squad[1]),before)
+  const remaining=world.items.find(i=>i.id===shotgun.id)
+  assert.equal(remaining.weapon,'shotgun')
+  assert.ok(remaining.dropped)
  }
 })
 

@@ -1,23 +1,25 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,dist,DAY,WAVE_CYCLE,WAVE_CALM}=require('../simulation.js')
+const {start,dist,DAY,WAVE_CYCLE,WAVE_CALM,OMEN_SECONDS}=require('../simulation.js')
 const dt=1/60
 const hp={howler:320,charger:340,spitter:280,guard:290,hound:148}
 const types=Object.keys(hp)
-function checkWave(enemies,size,due){
+function checkWave(enemies,size,due,wave=1){
  const elites=enemies.filter(e=>e.elite)
  if(!due){assert.equal(elites.length,0);return}
- assert.ok(elites.length)
- const type=elites[0].elite,pack=type==='hound'
- assert.ok(types.includes(type))
- assert.equal(elites.length,pack?size+1:1)
- assert.equal(enemies.length,pack?size+1:size)
- for(const e of elites){
-  assert.equal(e.elite,type)
-  assert.equal(e.kind,pack?'runner':'brute')
-  assert.equal(e.max,pack?hp.hound:hp[type]*size)
+ const groups=new Set(elites.map(e=>e.elite))
+ assert.equal(groups.size,wave>=5?2:1)
+ assert.equal(enemies.length,groups.has('hound')?size+groups.size:size)
+ for(const type of groups){
+  assert.ok(types.includes(type))
+  const pack=type==='hound',members=elites.filter(e=>e.elite===type)
+  assert.equal(members.length,pack?size+1:1)
+  for(const e of members){
+   assert.equal(e.kind,pack?'runner':'brute')
+   assert.equal(e.max,Math.round(hp[type]*(pack?1:size)*(1+.16*Math.max(0,wave-3))))
+  }
  }
- return type
+ return elites[0].elite
 }
 
 function field(size=2,trees=[],seed=502,battle=true){
@@ -55,14 +57,16 @@ test('omens vary in spacing and pulse count, always predicting the actual attack
  const counts=new Set(),signatures=new Set(),seen=new Set()
  for(let seed=1;seed<=30;seed++){
   const {g,step}=field(2,[],seed*71837,false)
-  g.t=4*WAVE_CYCLE-.05
+  g.t=2*WAVE_CYCLE-5.05
   step(2);assert.ok(!g.omen)
   step(2)
   const {flashes,elite,heading}=g.omen
   counts.add(flashes.length);seen.add(elite);signatures.add(flashes.join(','))
-  assert.ok(flashes[0]<WAVE_CALM&&flashes.at(-1)>.3)
+  assert.equal(OMEN_SECONDS,8.5)
+  assert.ok(g.omen.left>8.48&&g.omen.left<OMEN_SECONDS)
+  assert.ok(flashes[0]>WAVE_CALM&&flashes[0]<OMEN_SECONDS&&flashes.at(-1)>.3)
   assert.ok(flashes.slice(1).every((t,i)=>flashes[i]-t>=.7))
-  step(208)
+  step(508)
   assert.deepEqual(g.omen.flashes,flashes)
   assert.equal(g.omen.heading,heading)
   assert.ok(g.omen.left<.02)
@@ -76,13 +80,14 @@ test('omens vary in spacing and pulse count, always predicting the actual attack
  assert.deepEqual(seen,new Set(types))
  assert.equal(signatures.size,30)
 })
-test('do not warn for normal waves or stack another encounter on a living boss',()=>{
- for(const n of [1,4,5]){
+test('the first two waves and a full roster of three living groups have no omen',()=>{
+ for(const n of [1,2,5]){
   const {g,step}=field(2,[],123,false)
-  if(n===5)g.spawn('guard',0,11)
-  g.t=(n-1)*WAVE_CYCLE
-  for(let i=0;i<210;i++){step();assert.ok(!g.omen)}
-  assert.equal(g.enemies.filter(e=>e.elite).length,Number(n===5))
+  if(n===5)for(const [i,type] of ['guard','spitter','howler'].entries())g.spawn(type,i*3,15)
+  g.t=(n-1)*WAVE_CYCLE-(n===1?0:5)
+  const before=g.enemies.slice()
+  for(let i=0;i<(n===1?WAVE_CALM:OMEN_SECONDS)*60;i++){step();assert.ok(!g.omen)}
+  assert.deepEqual(g.enemies.filter(e=>e.elite),before)
  }
 })
 test('solo from day two gets one elite encounter on the first wave after 90s',()=>{
@@ -95,6 +100,8 @@ test('solo from day two gets one elite encounter on the first wave after 90s',()
    g.tick(dt)
    if(g.omen){
     assert.equal(appeared,false)
+    if(!warning)assert.ok(g.omen.left>8.46&&g.omen.left<=OMEN_SECONDS)
+    assert.ok(!g.omen.partner)
     warning??=g.omen.elite
     arrival??=g.t+g.omen.left
     assert.equal(warning,g.omen.elite)
@@ -129,25 +136,28 @@ test('solo day two supports every type and resolves attacks without a team roste
  }
 })
 
-test('day-one solo has no elite, co-op gets a distinct encounter every fifth wave',()=>{
+test('day-one solo has no elite, teams face one group in W3–4 and two each wave from W5',()=>{
  for(const size of [1,2,3,4]){
-  const {g,step}=field(size,[],502,false),due=[163.5,363.5,563.5,763.5],seen=new Set()
+  const {g,step}=field(size,[],502,false),seen=new Set()
+  let encounters=0
   // Keep solo going beyond dawn and measure the team waves without a crowd cap.
   for(let frame=1;frame<=20*WAVE_CYCLE*60;frame++){
    g.fire=0
    step()
    if(size===1)assert.ok(!g.omen)
    if(!g.enemies.length)continue
-   const scheduled=size>1&&frame>=due[0]*60
-   const type=checkWave(g.enemies,size,scheduled)
+   const wave=g.waves?.number||1
+   const scheduled=wave>=3&&frame%(WAVE_CYCLE*60)===WAVE_CALM*60
+   checkWave(g.enemies,size,scheduled,wave)
    if(scheduled){
-    assert.ok(!seen.has(type),'no repeat in the same night')
-    seen.add(type)
-    assert.ok(Math.abs(g.t-due.shift())<1e-6)
+    encounters++
+    for(const e of g.enemies)if(e.elite)seen.add(e.elite)
+    if(wave===5)assert.equal(seen.size,4)
+    if(wave===6)assert.deepEqual(seen,new Set(types))
    }
    g.enemies.length=0
   }
-  assert.equal(seen.size,size===1?0:4)
+  assert.equal(encounters,size===1?0:18)
   if(size>1)assert.equal(g.result,'')
  }
 })
@@ -157,7 +167,7 @@ function firstWave(size,index){
  const g=size===1?solo(2,seed):field(size,[],seed,false).g
  // Skip the earlier scripted rushes, so only the requested wave is present.
  g.rush=g.big=g.last=1
- g.t=size===1?90:4*WAVE_CYCLE+WAVE_CALM
+ g.t=size===1?90:2*WAVE_CYCLE+WAVE_CALM
  g.tick(dt)
  const type=checkWave(g.enemies,size,true)
  return {g,type}
@@ -179,7 +189,7 @@ test('elite health scales with each squad member except for individual pack anim
  }
 })
 
-test('elites cannot spawn on solo day one or stack in the next team window',()=>{
+test('no elite on solo day one, no duplicate species on a surviving team boss',()=>{
  const dayOne=start()
  for(const type of types){
   dayOne.spawn(type,0,11)
@@ -188,10 +198,38 @@ test('elites cannot spawn on solo day one or stack in the next team window',()=>
   const e=g.spawn(type,0,11)
   e.stun=20
   g.t=4*WAVE_CYCLE+WAVE_CALM
-  step(240)
+  step()
   assert.ok(g.enemies.includes(e))
-  assert.equal(g.enemies.filter(i=>i.elite).length,1)
+  assert.equal(g.enemies.filter(i=>i.elite===type).length,1)
+  assert.equal(new Set(g.enemies.filter(i=>i.elite).map(i=>i.elite)).size,3)
   assert.equal(count('howlerCall'),0)
+ }
+})
+
+test('new and surviving bosses gain health and pace by wave without erasing damage',()=>{
+ for(const type of types){
+  const {g,step}=field(2,[],502,false)
+  g.t=2*WAVE_CYCLE;step()
+  const survivor=g.spawn(type,0,19)
+  const base=survivor.max,pace=survivor.pace
+  assert.equal(base,hp[type]*(type==='hound'?1:2))
+  survivor.hp=base/2
+  for(const wave of [4,5,10,40,100]){
+   const previous={hp:survivor.hp,max:survivor.max,pace:survivor.pace,speed:survivor.speed}
+   g.t=(wave-1)*WAVE_CYCLE;step()
+   const fresh=g.spawn(type,6,19)
+   assert.equal(fresh.max,Math.round(base*(1+.16*(wave-3))))
+   assert.equal(fresh.hp,fresh.max)
+   assert.equal(survivor.max,fresh.max)
+   assert.equal(survivor.hp,Math.round(previous.hp*fresh.max/previous.max))
+   assert.equal(survivor.pace,fresh.pace)
+   assert.ok(fresh.pace>previous.pace&&fresh.pace<1.5*pace)
+   // Beyond all cast ranges, both should actually cover more ground.
+   g.t=(wave-1)*WAVE_CYCLE+WAVE_CALM;step()
+   assert.ok(survivor.speed>previous.speed)
+   assert.ok(Math.abs(survivor.speed-fresh.speed)<1e-6)
+   g.enemies=[survivor]
+  }
  }
 })
 
@@ -399,13 +437,16 @@ test('a hound accelerates at close range and a bite never spends a vaccine or in
 })
 
 function checkRewards(drops){
- const weapons=drops.filter(d=>d.kind==='cache')
- assert.ok(weapons.length<=1)
- for(const d of weapons)assert.ok(['shotgun','rifle'].includes(d.weapon))
- assert.deepEqual(drops.filter(d=>d.kind!=='cache').map(d=>d.kind).sort(),['ammo','kit'])
+ assert.equal(drops.length,1)
+ const [drop]=drops
+ assert.ok(drop.dropped)
+ if(drop.kind==='cache'){
+  assert.ok(['shotgun','rifle'].includes(drop.weapon))
+  assert.ok(!drop.vaccine)
+ }else assert.ok(['ammo','kit'].includes(drop.kind))
 }
 
-test('a scheduled pack gives one ammo and kit reward only after the final hound dies',()=>{
+test('a scheduled pack gives one reward only after the final hound dies',()=>{
  let g
  for(let i=1;i<=64;i++){
   const wave=firstWave(3,i)
@@ -426,7 +467,7 @@ test('a scheduled pack gives one ammo and kit reward only after the final hound 
  }
 })
 
-test('every elite kill cancels the attack and drops one ammo pack and one kit exactly once',()=>{
+test('every elite kill cancels the attack and drops one reward exactly once',()=>{
  for(const type of types){
   const {g,step,count}=field()
   const e=g.spawn(type,0,11)

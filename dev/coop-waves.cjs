@@ -15,7 +15,7 @@ function night(size,seconds=DAY){
   g.fire=50
   g.tick(dt)
   if(!g.enemies.length)continue
-  waves.push({frame,kinds:g.enemies.map(e=>e.kind),pack:g.enemies.every(e=>e.elite==='hound')})
+  waves.push({frame,kinds:g.enemies.map(e=>e.kind),pack:g.enemies.some(e=>e.elite==='hound')})
   g.enemies.length=0 // Measure scheduled arrivals independently of the crowd cap.
  }
  return waves
@@ -33,7 +33,7 @@ test('solo keeps 42 arrivals and all first-night scripted rushes',()=>{
 test('the opening scouts give way to a double assault plus reinforcements in the last ten seconds',()=>{
  for(const size of [2,3,4]){
   const waves=night(size,3*WAVE_CYCLE)
-  for(let i=0;i<3;i++){
+  for(let i=0;i<2;i++){
    const start=i*WAVE_CYCLE*60
    const groups=waves.filter(w=>w.frame>start&&w.frame<start+WAVE_SECONDS*60)
    assert.equal(waves.filter(w=>w.frame>=start+WAVE_SECONDS*60&&w.frame<=start+WAVE_CYCLE*60).length,0)
@@ -50,6 +50,18 @@ test('the opening scouts give way to a double assault plus reinforcements in the
  }
 })
 
+test('wave three surges before a team can clear each previous attack',()=>{
+ for(const size of [2,3,4]){
+  const arrival=night(size,3*WAVE_CYCLE).filter(w=>w.frame>2*WAVE_CYCLE*60)
+  const late=arrival.filter(w=>w.frame>=(2*WAVE_CYCLE+SURGE_AT)*60)
+  assert.equal(arrival[0].frame,(2*WAVE_CYCLE+WAVE_CALM)*60)
+  assert.ok(late[0].kinds.length>=3*size)
+  assert.ok(late.reduce((n,w)=>n+w.kinds.length,0)>=10*size)
+  assert.ok(arrival.reduce((n,w)=>n+w.kinds.length,0)>=15*size)
+  assert.equal(arrival.filter(w=>w.frame>=(2*WAVE_CYCLE+WAVE_SECONDS)*60).length,0)
+ }
+})
+
 test('team waves continue past three and six minutes with increasing frequency',()=>{
  const waves=night(2,12*WAVE_CYCLE)
  // Compare complete cycles to avoid counting an extra burst in one interval.
@@ -59,7 +71,7 @@ test('team waves continue past three and six minutes with increasing frequency',
  assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
  for(const wave of [...middle,...late]){
   if(wave.frame%(WAVE_CYCLE*60)===SURGE_AT*60)assert.ok(wave.kinds.length>=4)
-  else assert.equal(wave.kinds.length,wave.pack?3:2)
+  else assert.equal(wave.kinds.length,wave.pack?4:2)
  }
 })
 

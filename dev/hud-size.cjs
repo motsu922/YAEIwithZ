@@ -60,6 +60,12 @@ async function main(){
     const begin=ZGame.start
     ZGame.start=(...args)=>window.live=begin(...args)
     document.querySelector('#start').click()
+   })
+   // Room discovery completes asynchronously. The preparation countdown
+   // also deliberately freezes live.t, which the pause test measures.
+   await page.waitForSelector('body[data-mode=play]')
+   await page.evaluate(()=>{
+    live.prepLeft=0
     Object.assign(live.p,{x:0,z:3.1,inv:120,flashbang:1,vaccine:1})
    })
    await settle()

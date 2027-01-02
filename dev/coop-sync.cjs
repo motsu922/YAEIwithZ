@@ -1391,6 +1391,40 @@ test('a guest seals the marked opening and both peers see the first wave attack 
  }
 })
 
+test('radar reads exact gate durability on both peers through damage, reinforcement and destruction',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ const g=host.game,gate=g.gates[1],s=Math.sin(gate.a),c=Math.cos(gate.a)
+ const check=expected=>{
+  for(const {game} of [host,guest]){
+   const fence=game.gateFence(game.gates[1])
+   assert.deepEqual(fence&&[fence.hp,fence.max],expected)
+   assert.equal(game.gateFence(game.gates[0]),undefined)
+  }
+ }
+ Object.assign(g.squad[1],{x:gate.x+1.35*s,z:gate.z+1.35*c,a:gate.a+Math.PI,wood:2})
+ step(12)
+ check(undefined)
+ guest.game.action('barricade')
+ step(85)
+ check([100,100])
+ const panel=g.gateFence(gate)
+ panel.hp=25
+ step(10)
+ check([25,100])
+ step(120)
+ check([85,160])
+ // A reinforced panel is critical at 40 HP, even though the base is 100.
+ panel.hp=40
+ step(10)
+ check([40,160])
+ g.prepLeft=0
+ combat(g)
+ g.spawn('walker',gate.x-s,gate.z-c)
+ for(let n=0;n<300&&g.gateBlocked(gate);n++)step(1)
+ step(8)
+ check(undefined)
+})
+
 test('a guest builds nonlethal cover that blocks both peers until the enemy breaks it',async()=>{
  const {host,guest,step}=await pair()
  const g=host.game

@@ -262,6 +262,39 @@ async function main(){
     await host.evaluate(()=>{live.holdForShot=false;live.action('flashbang')})
     await Promise.all(pages.map(p=>p.waitForFunction(()=>
      live.enemies.some(e=>e.howler&&!e.howl&&e.blind>0)&&!document.querySelector('#goal').textContent.includes('咆哮まで'))))
+    // Keep real sync and animations. Freeze only the hostile timer for
+    // the screenshot so the same telegraph is visible on software GPUs.
+    for(const kind of ['spitter','charger','guard','hound']){
+     stage='team encounter: '+kind
+     await host.evaluate(kind=>{
+      live.enemies.length=0;live.holdForShot=true
+      Object.assign(live.p,{x:2.1,z:5.2,a:Math.PI,lantern:true,oil:50,flashCd:0})
+      const e=live.spawn(kind,2.45,2.65)
+      if(kind==='guard')e.cool=8
+      if(kind==='hound'){
+       live.spawn(kind,1.22,2.98)
+       live.spawn(kind,3.67,3.48)
+       for(const enemy of live.enemies)enemy.cool=8
+      }
+     },kind)
+     await Promise.all(pages.map(p=>p.waitForFunction(kind=>{
+      const pack=live.enemies.filter(e=>e.elite===kind)
+      if(kind==='hound')return pack.length===3
+      return pack.length===1&&(kind==='guard'||pack[0].cast>0&&pack[0].cast<1.4)
+     },kind)))
+     await host.waitForTimeout(330)
+     await shot(host,kind)
+    }
+    stage='team barricade'
+    await host.evaluate(()=>{
+     live.holdForShot=false;live.enemies.length=0
+     Object.assign(live.p,{x:1.8,z:5.65,a:Math.PI,wood:1,cool:0,work:0})
+    })
+    await host.keyboard.down('v')
+    try{
+     await Promise.all(pages.map(p=>p.waitForFunction(()=>live.traps.some(b=>b.kind==='barricade'&&b.hp===ZGame.BARRICADE_HP),null,{timeout:8500})))
+     await shot(host,'barricade')
+    }finally{await host.keyboard.up('v')}
    }
    stage='ten-minute helicopter rescue away from camp'
    await host.evaluate(()=>{
@@ -639,10 +672,11 @@ async function main(){
   await host.evaluate(()=>{
    const tick=live.tick
    live.tick=(...args)=>{
-    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.howler)
+    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.elite)
     for(const e of live.enemies){
      if(e.feralSlot!=null)e.cool=10
      // Allow a screenshot on slow software renderers without losing the tell.
+     if(live.holdForShot&&e.cast>0)e.cast=Math.max(e.cast,.89)
      if(live.holdForShot&&e.howler&&e.howl>0)e.howl=Math.max(e.howl,1.4)
     }
     return tick(...args)

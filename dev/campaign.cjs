@@ -155,7 +155,7 @@ async function main(){
    const rescue=await page.locator('[data-i18n="guideRescue"]').textContent()
    assert.ok(rescue.trim())
    assert.doesNotMatch(rescue,/50/)
-   assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===3&&!document.querySelector('#craftMenu')))
+   assert(await page.evaluate(()=>document.querySelector('#start').textContent.length>1&&document.querySelectorAll('#tools .holdLabel').length===4&&!document.querySelector('#craftMenu')))
   }
   if(wk)await page.selectOption('#language','es')
   const home=url.hostname==='motsu922.github.io'?'https://motsu922.github.io/himitsukichi-seven-days/':'https://yaei-wild-camp-922.web.app/'
@@ -214,7 +214,15 @@ async function main(){
   assert.equal(later.length,9)
   assert.deepEqual(later.slice(0,8),roots)
   const second=commit()
-  await page.evaluate(()=>{live.t=3;live.p.food=12;live.spawn('runner',live.p.x+1,live.p.z)})
+  await page.evaluate(()=>{live.t=90.1;live.fire=50;live.p.inv=3})
+  await page.waitForFunction(()=>live.enemies.some(e=>e.elite))
+  const boss=await page.evaluate(()=>live.enemies.filter(e=>e.elite).map(e=>e.elite))
+  assert.equal(new Set(boss).size,1)
+  assert.equal(boss.length,boss[0]==='hound'?2:1)
+  await page.evaluate(()=>{
+   live.enemies=[];live.p.inv=0;live.p.food=12
+   live.spawn('runner',live.p.x+1,live.p.z)
+  })
   await Promise.all([second,page.waitForSelector('body[data-mode=lose]')])
   const high=await current()
   assert(high>4300)

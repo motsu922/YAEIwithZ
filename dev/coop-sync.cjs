@@ -81,7 +81,7 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
   step(44)
   for(const peer of [host,guest]){
    const e=peer.game.enemies.find(i=>i.id===howler.id)
-   assert.ok(e.howler&&e.howl>2&&e.howl<2.5&&e.max===320)
+   assert.ok(e.howler&&e.howl>2&&e.howl<2.5&&e.max===640)
    assert.ok(!peer.game.enemies.find(i=>i.id===normal.id).howler)
    assert.deepEqual(peer.howls,['howlerArrive','howlerCharge'])
   }
@@ -101,6 +101,72 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
    assert.equal(peer.game.squad[1].kills,1)
    assert.equal(peer.game.kills,1)
    assert.deepEqual(Array.from(peer.game.items.slice(before),i=>i.kind),['ammo','kit'])
+  }
+ }
+})
+
+test('a guest builds nonlethal cover that blocks both peers until the enemy breaks it',async()=>{
+ const {host,guest,step}=await pair()
+ const g=host.game
+ Object.assign(g.squad[0],{x:-5,z:6})
+ Object.assign(g.squad[1],{x:0,z:6,a:0})
+ step(24)
+ guest.game.action('barricade')
+ step(35)
+ for(const peer of [host,guest]){
+  const q=peer.game.squad[1]
+  assert.equal(q.holding?.key,'barricade')
+  assert.ok(q.holding.progress>0&&q.holding.progress<1)
+  assert.equal(q.wood,1)
+ }
+ step(44)
+ for(const peer of [host,guest]){
+  const world=peer.game
+  assert.equal(world.traps[0].kind,'barricade')
+  assert.equal(world.squad[1].wood,0)
+  world.select(world.squad[1])
+  assert.ok(world.limit(0,3)<1)
+  world.select(world.squad[peer===host?0:1])
+ }
+ const e=g.spawn('walker',0,8)
+ for(let frame=0;frame<650&&g.traps.length;frame++)step(1)
+ step(5)
+ assert.equal(e.hp,e.max)
+ for(const peer of [host,guest]){
+  const world=peer.game
+  assert.equal(world.traps.length,0)
+  world.select(world.squad[1])
+  assert.equal(world.limit(0,3),3)
+ }
+})
+test('guest sees every elite, locked approach, pack and noninfectious down',async()=>{
+ const {host,guest,step}=await pair()
+ const g=host.game
+ Object.assign(g.p,{x:0,z:6})
+ Object.assign(g.squad[1],{x:4,z:6})
+ step(10)
+ for(const kind of ['charger','spitter','guard','hound']){
+  g.enemies.length=0
+  const boss=g.spawn(kind,0,11)
+  if(kind==='hound')for(let i=1;i<3;i++)g.spawn(kind,3*i,11)
+  step(12)
+  const remote=guest.game.enemies[0]
+  assert.equal(remote.elite,kind)
+  assert.equal(remote.max,boss.max)
+  if(kind==='charger'||kind==='spitter'){
+   assert.ok(Math.abs(boss.cast-remote.cast)<.06)
+   assert.equal(remote.aimX,0);assert.equal(remote.aimZ,kind==='charger'?3:6)
+   if(kind==='charger'){step(98);assert.ok(guest.game.enemies[0].dash>0)}
+  }else if(kind==='guard'){
+   assert.deepEqual(guest.game.squad.map(m=>m.flashbang).join(), '1,1')
+  }else{
+   assert.equal(guest.game.enemies.filter(e=>e.elite==='hound').length,3)
+   g.enemies.length=1;g.p.hp=10;boss.x=0;boss.z=7
+   step(50)
+   for(const peer of [host,guest]){
+    const m=peer.game.squad[0]
+    assert.ok(m.down&&!m.turn&&!m.feral)
+   }
   }
  }
 })

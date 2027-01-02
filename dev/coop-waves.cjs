@@ -15,7 +15,7 @@ function night(size,seconds=DAY){
   g.fire=50
   g.tick(dt)
   if(!g.enemies.length)continue
-  waves.push({frame,kinds:g.enemies.map(e=>e.kind)})
+  waves.push({frame,kinds:g.enemies.map(e=>e.kind),pack:g.enemies.every(e=>e.elite==='hound')})
   g.enemies.length=0 // Measure scheduled arrivals independently of the crowd cap.
  }
  return waves
@@ -40,7 +40,7 @@ test('team waves continue past three and six minutes with increasing frequency',
  const opening=minute(0),middle=minute(DAY),late=minute(2*DAY)
  assert.ok(middle.length>opening.length,`wave counts: ${opening.length} then ${middle.length}`)
  assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
- for(const wave of [...middle,...late])assert.equal(wave.kinds.length,2)
+ for(const wave of [...middle,...late])assert.equal(wave.kinds.length,wave.pack?3:2)
 })
 
 test('late joins and disconnects resize the next wave, while a downed teammate still counts',()=>{

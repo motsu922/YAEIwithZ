@@ -14,8 +14,8 @@ const sizes=[
  ['notch',393,852,59,34,0],['notch-wide',852,393,0,21,59],
  ['notch-bars',390,667,47,34,0],['small-bars',375,610,44,34,0]
 ]
-const tools=['heal','trap','cook']
-const keys={heal:'KeyQ',cook:'KeyF',trap:'KeyB'},duration={heal:1200,cook:2000,trap:3200}
+const tools=['heal','trap','barricade','cook']
+const keys={heal:'KeyQ',cook:'KeyF',trap:'KeyB',barricade:'KeyV'},duration={heal:1200,cook:2000,trap:3200,barricade:1150}
 const state=page=>page.evaluate(()=>[live.p.kit,live.p.meal,live.p.wood,live.meals,live.made,live.traps.length])
 const initial=[2,2,3,0,0,0]
 // Stay under the game's 200 ms frame cap. Holds advance on simulation ticks.
@@ -26,7 +26,7 @@ async function advance(page,ms){
 }
 const setup=async page=>{
  await page.evaluate(()=>{
-  // At the fire, hurt and carrying supplies, so all three actions can succeed.
+  // At the fire, hurt and carrying supplies, so all four actions can succeed.
   Object.assign(live.p,{x:0,z:3.1,a:1.4,inv:90,flashbang:1,vaccine:1,hp:35,
    kit:2,meal:2,wood:3,bandaged:false,work:0})
   live.enemies.length=live.traps.length=live.meals=live.made=0
@@ -189,7 +189,7 @@ async function interactions(page,touch){
    assert(pending.progress>.8&&pending.progress<1)
    assert(await page.locator('#building').isVisible())
    assert.equal(await page.locator('#building div').getAttribute('aria-valuenow'),String(Math.floor(pending.progress*100)))
-   assert.equal(await page.locator('#tools .holdLabel:visible').count(),3)
+   assert.equal(await page.locator('#tools .holdLabel:visible').count(),tools.length)
    assert.equal(await page.evaluate(()=>!!live.crafting),action==='trap')
    if(action==='trap'&&input===pointer)await page.screenshot({
     path:path.join(__dirname,(touch?'phone':'desk')+'-reach-hold.jpg'),quality:90
@@ -206,6 +206,16 @@ async function interactions(page,touch){
    assert.deepEqual(await state(page),expected[action],'Duplicate activation: '+action)
   }
   assert.equal(await page.evaluate(()=>live.traps[0].kind),'stake')
+  await setup(page)
+  await input.down('barricade')
+  await advance(page,duration.barricade-170)
+  assert.deepEqual(await state(page),initial)
+  assert.equal(await page.evaluate(()=>live.holding?.key),'barricade')
+  assert.match(await page.locator('#building b').innerText(),/バリケード.*×1/)
+  await advance(page,290)
+  await idle()
+  await input.up('barricade')
+  assert.deepEqual(await page.evaluate(()=>[live.p.wood,...live.traps.map(i=>i.kind)]),[2,'barricade'])
  }
  await setup(page)
  await page.evaluate(()=>{live.p.kit=live.p.meal=live.p.wood=0})

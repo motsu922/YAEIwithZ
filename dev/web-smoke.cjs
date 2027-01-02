@@ -59,7 +59,7 @@ async function smoke() {
     await click('body[data-mode=tutorial] #tutorial[data-topic=Move] #tutorialSkip')
     await page.waitForSelector('[data-mode=play] #hud')
     await page.waitForFunction(() => /^\d\d:\d\d$/.test(document.querySelector('#clock').textContent))
-    assert.equal(await page.locator('#tools .holdLabel:visible').count(),3)
+    assert.equal(await page.locator('#tools .holdLabel:visible').count(),4)
     assert.equal(await page.locator('#craftMenu,[data-recipe]').count(),0)
     const wood=await page.locator('#wood').textContent()
     await click('[data-act=trap]')

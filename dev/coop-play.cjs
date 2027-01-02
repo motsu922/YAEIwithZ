@@ -207,12 +207,13 @@ async function main(){
   const context=await createContext()
   async function open(slot,href=url.href){
    // Opt-in preferences and previous solo runs must never leak between devices.
-   const ctx=(dropin||background||(cpu||waves)&&rtc||process.argv.includes('--switch'))&&slot?await createContext():context
+   const ctx=(rtc||dropin||background||process.argv.includes('--switch'))&&slot?await createContext():context
    const page=await ctx.newPage()
    if(rtc)traffic.push(await setupRTC(page,relay))
    pages.push(page)
    page.on('pageerror',err=>errors.push('Seat '+slot+' '+err.message))
    await page.addInitScript(id=>{
+    localStorage.setItem('yaeiwithz.v1.player-name','Scout'+(id+1))
     window.testSeat=id;window.opens=[];window.endCount=0;window.rankCalls=0
     // Exercise the copy fallback without touching a system clipboard.
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('No clipboard')}}})
@@ -335,6 +336,35 @@ async function main(){
     return line&&Number(getComputedStyle(line).opacity)>.95
    },answer,{timeout:3000})
    await shot(page,'cpu-ammo')
+  }
+  async function waveSupply(host,guest){
+   const pick=(page,kind)=>page.tap('#waveSupply [data-pick="'+kind+'"]:enabled')
+   const seen=(page,slot,kind)=>page.waitForSelector('#waveSupply [data-picker="'+slot+'"] [data-kind="'+kind+'"]')
+   stage='per-player WAVE 1 supplies on both phones'
+   for(const p of [host,guest]){
+    await p.waitForSelector('#waveSupply [data-pick="shotgun"]:enabled')
+    assert.deepEqual(await p.locator('#waveSupply [data-pick]:visible').evaluateAll(
+     rows=>rows.map(el=>el.dataset.pick).sort()),['ammo','flashbang','grenade','rifle','shotgun','wood'])
+   }
+   await Promise.all([pick(host,'shotgun'),pick(guest,'rifle')])
+   await Promise.all([seen(guest,0,'shotgun'),seen(host,1,'rifle')])
+   await shot(guest,'supply')
+   stage='a second distinct supply closes choices but keeps teammate picks visible'
+   await Promise.all([pick(host,'flashbang'),pick(guest,'ammo')])
+   await Promise.all([seen(guest,0,'flashbang'),seen(host,1,'ammo')])
+   for(const p of [host,guest]){
+    assert.equal(await p.locator('#waveSupply [data-pick]:visible').count(),0)
+    if(rtc)assert.deepEqual(await p.locator('#supplyRoster [data-picker] span').allTextContents(),['P1 Scout1','P2 Scout2'])
+    assert.deepEqual(await p.evaluate(()=>live.squad.map(m=>[
+     m.supplyWave,m.supplyPicks,m.weapon,m.shells,m.rounds,m.ammo,m.flashbang
+    ])),[[1,['shotgun','flashbang'],'axe',6,0,7,2],[1,['rifle','ammo'],'axe',3,6,19,0]])
+   }
+   stage='supply sheet closes on both screens when combat begins'
+   await Promise.all([host,guest].map(async p=>{
+    await p.waitForFunction(()=>live.t>ZGame.WAVE_CALM)
+    await p.waitForSelector('#waveSupply',{state:'hidden'})
+    assert.equal(await p.locator('#waveSupply [data-pick]:visible').count(),0)
+   }))
   }
   async function quickSignals(host,guest){
    stage='localized quick signals between two teammates'
@@ -860,7 +890,42 @@ async function main(){
      await page.tap('#squadCpuBack')
      assert.deepEqual(await page.evaluate(()=>opens),[])
      await page.tap('#squadCpu')
+     stage='CPU session starts while public matchmaking is pending'
+     await page.evaluate(()=>{
+      // Hold just the first public connection. The normal room transport,
+      // roster and private invitations below still run end to end.
+      const open=ZCoopNet.open
+      const gate=window.publicGate={roomFrames:0,opened:false}
+      const observe=()=>{
+       if(document.querySelector('#squadLobby[open] #squadRoom:not([hidden])'))gate.roomFrames++
+       gate.frame=requestAnimationFrame(observe)
+      }
+      observe()
+      ZCoopNet.open=async options=>{
+       if(options.mode!=='public')return open(options)
+       ZCoopNet.open=open
+       await new Promise(resolve=>{gate.release=resolve})
+       const connection=await open(options)
+       gate.opened=true
+       return connection
+      }
+     })
      await page.tap('#squadCpuWait:enabled')
+     await page.waitForFunction(()=>publicGate.roomFrames>0||publicGate.release&&window.live?.waves&&
+      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play'&&
+      (live.prepLeft>0&&live.prepLeft<ZGame.PREP_SECONDS-.2||live.t>0))
+     assert.equal(await page.evaluate(()=>publicGate.roomFrames),0,'Public matchmaking replaced CPU play with the waiting room')
+     assert.ok(await page.isHidden('#squadLobby'))
+     assert.ok(await page.isVisible('#hud'))
+     assert.equal(await page.evaluate(()=>publicGate.opened),false)
+     await page.evaluate(()=>{publicGate.run=live;publicGate.release()})
+     stage='online roster appears without interrupting CPU play'
+     await page.waitForFunction(()=>publicGate.opened&&document.querySelector('#waveBack b')?.textContent==='1/4')
+     assert.deepEqual(await page.evaluate(()=>{
+      cancelAnimationFrame(publicGate.frame)
+      return [publicGate.roomFrames,publicGate.run===live,document.body.dataset.mode]
+     }),[0,true,'play'])
+     assert.ok(await page.isHidden('#squadLobby'))
     }else await page.tap('#squadTrain')
     await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
@@ -878,9 +943,19 @@ async function main(){
     assert.equal(await page.isVisible('#waveTitle'),false)
     if(publicMatch){
      assert.deepEqual(await page.evaluate(()=>opens),['public'])
+     stage='WAVE 2 break reopens supply choices only for the upcoming wave'
+     await page.tap('#waveSupply [data-pick="wood"]:enabled')
+     await page.waitForFunction(()=>live.p.supplyWave===2&&live.p.supplyPicks[0]==='wood')
      await page.evaluate(()=>live.t=39.95)
      await page.waitForSelector('#waveTitle')
      assert.equal(await page.innerText('#clock'),'WAVE 2')
+     await page.waitForSelector('#waveSupply [data-pick="grenade"]:enabled')
+     await page.evaluate(()=>live.t=ZGame.WAVE_CYCLE+ZGame.WAVE_CALM)
+     await page.waitForSelector('#waveSupply',{state:'hidden'})
+     assert.deepEqual(await page.evaluate(()=>{
+      live.action('supply',{wave:2,kind:'grenade'})
+      return live.p.supplyPicks
+     }),['wood'],'A late choice cannot fill the unused second slot in combat')
     }
    }
    async function checkWave(page,count){
@@ -959,6 +1034,7 @@ async function main(){
    await shot(host,'wave-room')
    stage='host starts a fresh wave match while the guest is still training'
    await start(host,2)
+   await waveSupply(host,guest)
    const guestWave=await checkWave(guest,1)
    assert.notEqual(hostWave.id,guestWave.id)
    for(const p of pages){
@@ -970,7 +1046,7 @@ async function main(){
    await quickSignals(host,guest)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','CPU with matchmaking, break, invite, guest joins, lobby return, CPU scores, fresh wave match, bilingual quick signals')
+   console.log(wk?'WebKit OK:':'Edge OK:','CPU starts before public room, no lobby flash, live 1/4, break, invite, guest joins, lobby return, CPU scores, fresh wave match, two picks per player and teammate supplies, bilingual quick signals')
    return
   }
   if(cpu){
@@ -1195,6 +1271,13 @@ async function main(){
   if(rtc&&size===4)await host.waitForFunction(async()=>await ZCoopNet.waiting()===0,null,{polling:500})
   assert.equal(await host.isVisible('#squadFill'),size<4)
   await shot(host,'match')
+  if(rtc){
+   stage='public roster includes the names saved by all devices'
+   await Promise.all(pages.map(p=>p.waitForFunction(n=>{
+    const seats=[...document.querySelectorAll('#squadRoster .occupied')]
+    return seats.length===n&&seats.every((el,i)=>el.lastChild.textContent==='Scout'+(i+1))
+   },size)))
+  }
   stage='public game'
   await start(host,size)
   stage='full wave and shared blackout'

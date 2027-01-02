@@ -5,17 +5,19 @@ const {readFileSync}=require('node:fs')
 const vm=require('node:vm')
 const ZGame=require('../simulation.js')
 const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
+const nickname=vm.runInNewContext(readFileSync(require.resolve('../scores.js'),'utf8')+'\n;createZScores().nickname',{location:{protocol:'file:'}})
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false,respond,drop}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false,respond,drop,names}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[],surges:0,fireHits:[],signals:[]},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
-   init(api){p.api=api},lobby(){},play(){p.playing=true},dropStatus(){},
+   init(api){p.api=api},lobby(info){p.names=Array.from(info.names)},play(){p.playing=true},dropStatus(){},
+   playerName:()=>names?.[slot]||'',
    hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
    finish(win,kills,waves){p.result={win,kills,waves}},
    training(n){p.training=n},trainingRoster(n){p.training=n},
@@ -51,7 +53,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
   const controller=vm.runInNewContext(source,{
    document,ZGame,ZTeammates,ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
    performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
-   createZScores:()=>({newId:()=>'a'.repeat(32)})
+   createZScores:()=>({newId:()=>'a'.repeat(32),nickname})
   })
   const view={obstacles:[]}
   if(drop)view.terrain={roots:[],height:()=>0,rootAt:()=>false}
@@ -107,6 +109,171 @@ function combat(g){
  g.tick(1/60)
  g.enemies.length=0
 }
+
+test('peer names are normalized for the lobby and match without copying them into world frames or bots',async()=>{
+ const {host,guest,step}=await pair({train:true,names:[' 森　の  猫 ','Cafe\u0301']})
+ const expected=['森 の 猫','Café']
+ for(const packet of guest.out.splice(0))host.receive(packet)
+ for(const packet of host.out.splice(0))guest.receive(packet)
+ for(const side of [host,guest])assert.deepEqual(side.names,expected)
+ host.api.cpu()
+ for(const packet of host.out.splice(0)){
+  assert.doesNotMatch(JSON.stringify(packet),/森|Café/)
+  guest.receive(packet)
+ }
+ step(6)
+ for(const side of [host,guest]){
+  assert.deepEqual(Array.from(side.game.squad,m=>m.nickname),[...expected,undefined,undefined])
+ }
+})
+
+test('a peer cannot rename other seats, send markup, or replace a previous name',async()=>{
+ const {host,guest,step}=await pair({names:['木陰','']})
+ step(4)
+ for(const name of [null,123,['John'],{},'😈','A'.repeat(80),'<script>','    ']){
+  host.receive({type:'nickname',name})
+ }
+ host.receive({type:'nicknames',names:['Spoof','Fake']})
+ guest.receive({type:'nicknames',names:['Spoof','Fake']})
+ step(4)
+ for(const side of [host,guest])assert.deepEqual(Array.from(side.game.squad,m=>m.nickname),['木陰',''])
+ host.receive({type:'nickname',name:'Haru',slot:0})
+ host.receive({type:'nickname',name:'Other'})
+ assert.deepEqual(Array.from(host.game.squad,m=>m.nickname),['木陰','Haru'])
+})
+
+test('a late or replacement guest gets its own name even if the seat number is reused',async()=>{
+ const drop=ZGame.start()
+ drop.tick(1/60)
+ const {host,guest,step}=await pair({drop,names:['North','East']})
+ step(6)
+ for(const side of [host,guest])assert.deepEqual(Array.from(side.game.squad,m=>m.nickname),['North','East'])
+ host.dropGuest()
+ host.join()
+ assert.equal(drop.squad[1].nickname,'')
+ host.receive({type:'nickname',name:'West'})
+ assert.deepEqual(Array.from(drop.squad,m=>m.nickname),['North','West'])
+})
+
+test('the host relays a four-person roster and preserves sparse seat numbers after a departure',async()=>{
+ const {host,guest}=await pair({train:true,names:['Host','One']})
+ host.otherSeats=[]
+ host.join([0,1,2,3]);guest.join([0,1,2,3])
+ for(const packet of guest.out.splice(0))host.receive(packet)
+ host.receive({type:'nickname',name:'Three',slot:2},3)
+ host.receive({type:'nickname',name:'Two',slot:3},2)
+ for(const packet of host.out.splice(0))guest.receive(packet)
+ for(const side of [host,guest])assert.deepEqual(side.names,['Host','One','Two','Three'])
+ host.join([0,1,3]);guest.join([0,1,3])
+ for(const packet of host.out.splice(0))guest.receive(packet)
+ for(const side of [host,guest])assert.deepEqual(side.names,['Host','One','','Three'])
+})
+
+test('each human can pick two distinct packs independently across each break and calm',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ const {shotgun,rifle}=ZGame.supplyPacks
+ const pick=(p,wave,kind)=>p.game.action('supply',{wave,kind})
+ step(4)
+ assert.equal(guest.game.noSupply,false)
+ pick(host,1,'shotgun')
+ pick(guest,1,'rifle')
+ assert.equal(guest.game.p.rounds,0,'the guest must wait for host approval')
+ step(6)
+ pick(guest,1,'rifle')
+ pick(host,1,'shotgun')
+ step(6)
+ for(const p of [host,guest]){
+  const [a,b]=p.game.squad
+  assert.deepEqual([a.supplyWave,a.shells,a.rounds,a.grenade],[1,shotgun,0,1])
+  assert.deepEqual([b.supplyWave,b.shells,b.rounds,b.grenade],[1,0,rifle,1])
+  assert.deepEqual([...a.supplyPicks],['shotgun'])
+  assert.deepEqual([...b.supplyPicks],['rifle'])
+  assert.ok(a.arsenal.includes('shotgun')&&!a.arsenal.includes('rifle'))
+  assert.ok(b.arsenal.includes('rifle')&&!b.arsenal.includes('shotgun'))
+ }
+ pick(guest,1,'shotgun');pick(guest,1,'flashbang')
+ pick(host,1,'rifle');pick(host,1,'wood')
+ step(6)
+ for(const p of [host,guest]){
+  const [a,b]=p.game.squad
+  assert.deepEqual([...a.supplyPicks],['shotgun','rifle'])
+  assert.deepEqual([...b.supplyPicks],['rifle','shotgun'])
+  for(const m of [a,b])assert.deepEqual([m.shells,m.rounds,m.wood,m.flashbang],[shotgun,rifle,1,0])
+ }
+ host.game.prepLeft=0;host.game.t=ZGame.WAVE_SECONDS
+ step(6)
+ assert.equal(guest.game.waves.breakLeft,ZGame.WAVE_BREAK)
+ pick(host,2,'grenade');pick(guest,2,'flashbang')
+ step(6)
+ host.game.t=ZGame.WAVE_CYCLE
+ step(6)
+ pick(guest,2,'flashbang');pick(guest,2,'grenade')
+ pick(host,2,'flashbang')
+ step(6)
+ for(const p of [host,guest]){
+  const [a,b]=p.game.squad
+  assert.deepEqual([a.supplyWave,a.grenade,a.flashbang],[2,2,2])
+  assert.deepEqual([b.supplyWave,b.grenade,b.flashbang],[2,2,2])
+  assert.deepEqual([...b.supplyPicks],['flashbang','grenade'])
+ }
+ host.game.t=ZGame.WAVE_CYCLE+ZGame.WAVE_SECONDS
+ step(6)
+ pick(host,3,'wood');pick(guest,3,'ammo')
+ step(6)
+ for(const p of [host,guest]){
+  const [a,b]=p.game.squad
+  assert.deepEqual([a.supplyWave,a.wood,a.ammo],[3,4,7])
+  assert.deepEqual([b.supplyWave,b.wood,b.ammo,b.shells,b.rounds],[3,1,19,shotgun+3,rifle+2])
+  assert.deepEqual([...b.supplyPicks],['ammo'])
+ }
+})
+
+test('host rejects forged, out-of-phase and stale deliveries and never accepts a client quantity or slot',async()=>{
+ const {host,guest,step}=await pair()
+ step(6)
+ let serial=0
+ const inject=(...args)=>host.receive({type:'input',commands:args.map(arg=>[++serial,'supply',arg])})
+ const grenade={kind:'grenade',wave:1}
+ inject(null,[],{},'rifle',{wave:1,kind:'constructor'},{wave:'1',kind:'grenade'},{wave:1,kind:['grenade']},{wave:2,kind:'grenade'})
+ combat(host.game)
+ inject(grenade)
+ host.game.t=ZGame.WAVE_SECONDS
+ step(6)
+ inject(grenade)
+ assert.ok(host.game.squad.every(m=>!m.supplyWave&&m.grenade===1))
+ inject({...grenade,wave:2,slot:0,count:99},{kind:'grenade',wave:2})
+ step(6)
+ for(const p of [host,guest]){
+  const [a,b]=p.game.squad
+  assert.ok(!a.supplyWave&&a.grenade===1)
+  assert.deepEqual([b.supplyWave,b.grenade,b.flashbang],[2,2,0])
+ }
+})
+
+test('a guest never offers a pick before the first state or against a legacy host',async()=>{
+ const {host,guest}=await pair({holdInitial:true})
+ const initial=host.out.shift()
+ assert.deepEqual(initial.supply,[])
+ delete initial.supply
+ for(const snapshot of [null,initial]){
+  if(snapshot)guest.receive(snapshot)
+  assert.equal(guest.game.noSupply,true)
+  guest.game.action('supply',{kind:'wood',wave:1})
+  guest.engine.tick(1/60,{})
+  assert.ok(guest.out.every(packet=>!packet.commands?.length))
+ }
+})
+
+test('a local pick during recruitment does not use an online supply or alter CPU packs',async()=>{
+ const {host,guest,step}=await pair({train:true,publicMatch:true,cpuWait:true})
+ host.game.action('supply',{wave:1,kind:'wood'})
+ assert.equal(host.game.p.wood,4)
+ assert.ok(host.game.squad.slice(1).every(m=>m.cpu&&!m.supplyWave&&m.wood===1))
+ assert.equal(host.out.length,0)
+ host.api.stopTraining()
+ host.api.start();step(6)
+ for(const p of [host,guest])assert.ok(p.game.squad.every(m=>!m.supplyWave&&m.wood===1))
+})
 
 test('one starting vaccine per human and CPU on both screens, with no refills on roster refresh or resume',async()=>{
  const {host,guest,step}=await pair({cpu:true,preparing:true})
@@ -677,6 +844,46 @@ test('CPU seats use host simulation, do not require a channel and get their own 
  assert.equal(host.submit,true)
  assert.equal(guest.submit,false)
  assert.deepEqual({...host.record},{...guest.record})
+})
+
+test('CPU play survives a sign-in failure and ignores a room opened after quitting',async()=>{
+ for(const cancel of [false,true]){
+  let game,open,stop,signal,closed=false,offline=false,summary=false
+  const api={},net={open:options=>new Promise((resolve,reject)=>{
+   signal=options.signal;open=resolve;stop=reject
+  })}
+  const ui={init:h=>Object.assign(api,h),lobby(){assert.fail('unexpected lobby')},training(){},
+   trainingRoster(n){assert.equal(n,0)},waveResult(row,n){assert.equal(n,0);summary=true}}
+  const init=vm.runInNewContext(source,{
+   ZGame,ZTeammates:require('../teammates.js'),ZSquadUI:ui,ZCoopNet:net,
+   ZTeamRank:{init(){},recordCpu(){}},AbortController,addEventListener(){},
+   performance:{now:()=>1000},crypto:{getRandomValues:arr=>arr.fill(502)},
+   createZScores:()=>({newId:()=>'a'.repeat(32)})
+  }).init
+  const engine=init({view:{obstacles:[]},standardize:()=>false,begin:g=>{game=g},emit(){},
+   standby(){},notify:key=>{offline=key==='waveOffline'}})
+  const done=api.connect({mode:'public',cpuWait:true})
+  assert.equal(game.squad.filter(m=>m.cpu).length,3)
+  engine.tick(1/60,{})
+  assert.ok(game.t>0)
+  if(cancel){
+   api.stopTraining()
+   assert.ok(signal.aborted)
+   open({slot:0,close(){closed=true}})
+   await done
+   assert.ok(closed&&summary&&!offline)
+  }else{
+   stop(Error('authFailed'))
+   await done
+   assert.ok(offline&&!summary)
+   const before=game.t
+   engine.tick(1/60,{})
+   assert.ok(game.t>before)
+   assert.ok(api.canSignal()&&api.signal('thanks'))
+   api.stopTraining()
+   assert.ok(summary)
+  }
+ }
 })
 
 test('CPU fills nonconsecutive vacancies up to four and never waits for a bot acknowledgement',async()=>{

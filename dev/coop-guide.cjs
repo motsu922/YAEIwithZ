@@ -23,6 +23,19 @@ async function main(){
   await p.evaluate(()=>document.fonts.ready.then(()=>true))
   await shot('first')
   const intro=p.locator('#squadIntro'),buttons=intro.locator('.bossPicker button')
+  const readyChoices=async primary=>{
+   const report=await p.evaluate(()=>{
+    const box=document.querySelector('#squadLobby').getBoundingClientRect()
+    const close=document.querySelector('#squadCancel').getBoundingClientRect()
+    const visible=Array.from(document.querySelectorAll('#squadIntro .squadChoices button,#squadCpuOptions .cpuAction')).filter(b=>b.getClientRects().length)
+    return {primary:visible.filter(el=>el.classList.contains('primary')).map(el=>el.id),
+     clipped:visible.filter(el=>{
+      const r=el.getBoundingClientRect()
+      return r.top<close.bottom||r.bottom>box.bottom||r.left<box.left||r.right>box.right||r.height<44||r.width<44
+     }).map(el=>el.id)}
+   })
+   assert.deepEqual(report,{primary:primary?[primary]:[],clipped:[]},JSON.stringify([p.viewportSize(),report]))
+  }
   assert.equal(await buttons.count(),5)
   const first=await intro.innerText()
   assert.match(first,/WAVE制/)
@@ -38,7 +51,7 @@ async function main(){
    assert.equal(await buttons.nth(i).getAttribute('aria-pressed'),'true')
    assert.deepEqual(await p.locator('#squadHost').boundingBox(),initial)
   }
-  for(const [w,h] of [[844,390],[320,568],[390,844],[667,375],[1280,800]]){
+  for(const [w,h] of [[844,390],[320,568],[390,844],[568,320],[667,375],[1280,800]]){
    await p.setViewportSize({width:w,height:h})
    await p.waitForTimeout(130)
    await shot(w)
@@ -46,6 +59,7 @@ async function main(){
    for(const lang of ['ja','en','ko','zh','th','pt','es']){
     await p.selectOption('#language',lang)
     await open()
+    await readyChoices('squadPublic')
     const [over,extra,bad]=await p.evaluate(()=>{
      const box=document.querySelector('#squadLobby')
      const bad=[...document.querySelectorAll('#squadIntro [data-squad]')].filter(el=>!el.textContent.trim()||el.textContent===el.dataset.squad).map(el=>el.dataset.squad)
@@ -58,14 +72,91 @@ async function main(){
    }
    await p.selectOption('#language','ja')
    await open()
+   await p.tap('#squadCpu')
+   await p.waitForSelector('#squadCpuLocal')
+   await readyChoices()
+   if(w===390||w===568)await shot('cpu-'+w)
+   await p.tap('#squadCpuBack')
+   await readyChoices('squadPublic')
   }
   await p.tap('#squadIntro summary')
   await p.waitForSelector('#squadNotice')
   await p.tap('#squadIntro summary')
   await p.tap('#squadCpu')
   await p.waitForSelector('#squadCpuLocal')
+  await p.tap('#squadCpuBack')
+  await p.tap('#squadCancel')
+  await p.evaluate(()=>{location.hash='squad='+'a'.repeat(32)})
+  await p.waitForSelector('#squadJoin')
+  for(const [width,height] of [[320,568],[568,320]]){
+   await p.setViewportSize({width,height})
+   await p.waitForTimeout(130)
+   await readyChoices('squadJoin')
+   await shot('invite-'+width)
+  }
+  const mockOnline=()=>p.evaluate(()=>{
+   window.requests=[]
+   ZCoopNet.open=async ({mode})=>{requests.push(mode);throw Error('network')}
+  })
+  await mockOnline()
+  await p.tap('#squadJoin')
+  for(const invalid of [' ','😺','abcdefghijklmnopq']){
+   await p.fill('#squadNameInput',invalid)
+   await p.tap('#squadNameSave')
+   assert.ok(await p.isVisible('#squadNameError'))
+  }
+  await shot('name-error')
+  await p.tap('#squadNameBack')
+  await readyChoices('squadJoin')
+  await p.tap('#squadPublic')
+  await p.tap('#squadNameBack')
+  await p.tap('#squadCpu')
+  if(await p.isEnabled('#squadCpuWait')){
+   await p.tap('#squadCpuWait')
+   await p.tap('#squadNameBack')
+  }
+  await p.tap('#squadCpuBack')
+  await p.tap('#squadCancel')
+  await p.evaluate(()=>{document.querySelector('#squadAllow').click();ZSquadUI.offer('a'.repeat(32))})
+  for(const btn of ['#squadDropJoin','#squadSolo']){
+   await p.tap(btn)
+   await p.tap('#squadNameBack')
+  }
+  await p.tap('#squadCancel')
+  await open()
+  await p.tap('#squadHost')
+  await p.fill('#squadNameInput','  山の仲間・1  ')
+  assert.deepEqual(await p.evaluate(()=>[requests,ZSquadUI.playerName()]),[[],''])
+  await p.tap('#squadNameSave')
+  await p.waitForSelector('#squadRetry')
+  assert.deepEqual(await p.evaluate(()=>[requests,ZSquadUI.playerName()]),[['private'],'山の仲間・1'])
+  await p.reload({timeout:60000})
+  await p.waitForSelector('#squadJoin')
+  await mockOnline()
+  assert.equal(await p.innerText('#squadNameEdit span'),'山の仲間・1')
+  for(const [width,height] of [[320,568],[390,844]]){
+   await p.setViewportSize({width,height})
+   await p.waitForTimeout(130)
+   await shot('named-'+width)
+   assert.ok(await p.evaluate(()=>{
+    const [title,edit,info,close]=['#squadLobby header b','#squadNameEdit','#squadIntro summary','#squadCancel']
+     .map(selector=>document.querySelector(selector).getBoundingClientRect())
+    return title.right<=edit.left&&edit.right<=info.left&&info.right<=close.left&&close.width>=44&&edit.width>=44
+   }))
+   await p.tap('#squadNameEdit')
+   assert.equal(await p.inputValue('#squadNameInput'),'山の仲間・1')
+   await p.tap('#squadNameBack')
+  }
+  await p.tap('#squadNameEdit')
+  await p.fill('#squadNameInput','新しい名前')
+  await p.keyboard.press('Enter')
+  await p.waitForSelector('#squadJoin')
+  assert.deepEqual(await p.evaluate(()=>[requests,ZSquadUI.playerName()]),[[],'新しい名前'])
+  await p.tap('#squadJoin')
+  await p.waitForSelector('#squadRetry')
+  assert.deepEqual(await p.evaluate(()=>requests),['join'])
   assert.deepEqual(errors,[])
-  console.log(wk?'WebKit':'Edge','five portraits and tactics, 7 languages, 5 layouts, connection info, CPU choices OK')
+  console.log(wk?'WebKit':'Edge','five portraits and tactics, 7 languages, 6 layouts, connection info, CPU, invite priority, name gates and persistence OK')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

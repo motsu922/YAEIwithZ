@@ -259,6 +259,76 @@ async function main(){
     document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
   }
+  async function cpuOrders(host){
+   const guest=pages[1],panel='#squadOrders'
+   const tile=i=>'#squadStrip > span.cpu[data-slot="'+i+'"]'
+   // Record player actions only. CPU decisions go through the host simulation.
+   await Promise.all(pages.map(p=>p.evaluate(()=>{
+    const act=live.action
+    window.leakedActions=[]
+    live.action=(key,...args)=>{
+     if(key!=='order')leakedActions.push(key)
+     return act(key,...args)
+    }
+   })))
+   async function open(page,slot){
+    await page.tap(tile(slot))
+    await page.waitForSelector(panel)
+    assert.equal(await page.getAttribute(panel+' [data-target="'+slot+'"]','aria-pressed'),'true')
+    assert.equal(await page.locator(panel+' [data-order]:visible').count(),4)
+    assert(await page.evaluate(()=>{
+     const el=document.querySelector('#squadOrders'),r=el.getBoundingClientRect()
+     const clear=[...el.querySelectorAll('button:not([hidden])')].every(b=>{
+      const {x,y,width,height}=b.getBoundingClientRect()
+      return b.contains(document.elementFromPoint(x+width/2,y+height/2))
+     })
+     return clear&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&el.scrollWidth<=el.clientWidth+1
+    }),'The CPU menu should fit the phone viewport')
+   }
+   async function issue(page,key,expected){
+    stage='CPU order: '+key+' from '+(page===host?'host':'guest')
+    await page.tap(panel+' [data-order="'+key+'"]')
+    await page.waitForSelector(panel,{state:'hidden'})
+    // Check both the authoritative world and the displayed order on every screen.
+    await Promise.all(pages.map(p=>p.waitForFunction(([orders,issuer])=>live.squad.every(m=>{
+     if(!m.cpu)return !m.order||m.order==='auto'
+     const el=document.querySelector('#squadStrip > span.cpu[data-slot="'+m.slot+'"]')
+     const order=orders[m.slot]||'auto'
+     if(!el||(m.order||'auto')!==order||el.dataset.order!==order)return false
+     if(order==='auto')return m.commander==null&&el.dataset.commander===''
+     return m.commander===issuer&&el.dataset.commander===String(issuer)&&el.getAttribute('aria-label').includes('P'+(issuer+1))
+    }),[expected,pages.indexOf(page)])))
+   }
+   if(!guest){
+    stage='CPU order menu, portrait and landscape'
+    await open(host,1)
+    await host.tap('#squadOrdersClose')
+    await host.waitForSelector(panel,{state:'hidden'})
+    await open(host,1)
+    await shot(host,'cpu-orders')
+    await issue(host,'follow',{1:'follow'})
+    await open(host,3)
+    await issue(host,'gather',{1:'follow',3:'gather'})
+    await host.setViewportSize({width:844,height:390})
+    await open(host,2)
+    await host.tap(panel+' [data-target="-1"]')
+    await issue(host,'guard',{1:'guard',2:'guard',3:'guard'})
+    await host.setViewportSize({width:390,height:844})
+    await open(host,3)
+    await host.tap(panel+' [data-target="-1"]')
+    await issue(host,'auto',{})
+    await host.keyboard.press('c')
+    await host.waitForSelector(panel)
+    await host.keyboard.press('Escape')
+    await host.waitForSelector(panel,{state:'hidden'})
+   }else{
+    await open(guest,2)
+    await issue(guest,'follow',{2:'follow'})
+    await open(host,2)
+    await issue(host,'guard',{2:'guard'})
+   }
+   for(const p of pages)assert.deepEqual(await p.evaluate(()=>leakedActions),[],'Order input must not activate other controls')
+  }
   async function cpuMatch(host){
    const humans=pages.length
    stage='CPU squad: '+humans+' human(s)'
@@ -279,6 +349,7 @@ async function main(){
    await Promise.all(pages.map(p=>p.waitForFunction(spots=>
     live.squad.some(m=>m.cpu&&m.kills>0)&&spots.some(o=>ZGame.dist(o,live.squad.find(m=>m.slot===o.slot))>.4),positions)))
    await shot(pages.at(-1),humans===1?'cpu':'cpu-guest')
+   await cpuOrders(host)
    stage='dedicated CPU ranking'
    await host.evaluate(mixed=>{
     live.enemies.length=0
@@ -652,7 +723,7 @@ async function main(){
    await cpuMatch(host)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','local 1+3, leave, private 2+2, CPU movement, kills, synced roster, dedicated CPU scores for defeat and rescue')
+   console.log(wk?'WebKit OK:':'Edge OK:','local 1+3, leave, private 2+2, CPU movement, kills, individual and group orders, sync, dedicated CPU scores for defeat and rescue')
    return
   }
   stage='private game'

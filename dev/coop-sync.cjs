@@ -23,6 +23,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
   const ZTeamRank={init(){},finish(record,submit){p.record=record;p.submit=submit}}
   const ZCoopNet={async open({onMessage,onPeers}){
    p.join=()=>onPeers([0,1])
+   p.dropGuest=()=>onPeers([0])
    p.receive=data=>onMessage(1-slot,data)
    return {slot,lock(){},close(){},send(to,data){
     assert.equal(to,1-slot)
@@ -73,6 +74,94 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
  assert.equal(guest.game.p.slot,1)
  return {host,guest,step}
 }
+
+test('CPU orders go to one or all, and follow the sender on both screens',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(10)
+ function checkOrders(a,b){
+  for(const p of [host,guest]){
+   const current=Array.from(p.game.squad.filter(m=>m.cpu),m=>[m.order,m.commander])
+   assert.deepEqual(current,[a,b])
+   assert.ok(p.game.squad.filter(m=>!m.cpu).every(m=>m.order===undefined))
+  }
+ }
+ const auto=['auto',null]
+ checkOrders(auto,auto)
+ assert.ok(guest.api.order(2,'follow'))
+ assert.equal(host.game.squad[2].order,'auto')
+ step(6)
+ checkOrders(['follow',1],auto)
+ assert.ok(host.api.order(3,'guard'))
+ step(6)
+ checkOrders(['follow',1],['guard',0])
+ assert.ok(guest.api.order(-1,'gather'))
+ step(6)
+ checkOrders(['gather',1],['gather',1])
+ assert.ok(host.api.order(2,'follow'))
+ step(6)
+ checkOrders(['follow',0],['gather',1])
+ assert.ok(guest.api.order(-1,'auto'))
+ step(6)
+ checkOrders(auto,auto)
+})
+
+test('remote orders cannot drive a human, impersonate another commander or replay an old order',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(12)
+ const send=commands=>host.receive({type:'input',commands,move:{}})
+ send([[1,'order',2,'gather',0]])
+ assert.equal(host.game.squad[2].commander,1)
+ send([[1,'order',2,'guard'],[2,'order',2,'bad'],[3,'order',0,'guard'],[4,'order',null,'follow']])
+ assert.equal(host.game.squad[2].order,'gather')
+ assert.equal(host.game.squad[0].order,undefined)
+ for(const p of [host,guest]){
+  assert.equal(p.api.order(1,'guard'),false)
+  assert.equal(p.api.order(-1,'bad'),false)
+  assert.equal(p.api.order('2','follow'),false)
+ }
+ for(const p of await pair().then(({host,guest})=>[host,guest]))assert.equal(p.api.order(-1,'guard'),false)
+})
+
+test('follow and gathering end when the sender falls or leaves, fire duty stays, downed CPUs ignore orders',async()=>{
+ for(const gone of ['down','exit']){
+  const {host,guest,step}=await pair({cpu:true})
+  step(10)
+  guest.api.order(2,gone==='exit'?'follow':'gather')
+  guest.api.order(3,'guard')
+  step(6)
+  const [,human,escort,sentry]=host.game.squad
+  assert.equal(escort.commander,1)
+  assert.equal(sentry.commander,1)
+  if(gone==='exit')host.dropGuest()
+  else{
+   Object.assign(human,{hp:0,down:1})
+   step(6)
+   assert.equal(guest.api.order(3,'follow'),false)
+   host.receive({type:'input',commands:[[10,'order',3,'follow']]})
+   assert.equal(guest.game.squad[2].order,'auto')
+  }
+  assert.deepEqual([escort.order,escort.commander,sentry.order,sentry.commander],['auto',null,'guard',null])
+  Object.assign(sentry,{hp:0,down:1})
+  step(3)
+  assert.equal(host.api.order(3,'guard'),false)
+  assert.ok(host.api.order(-1,'guard'))
+  assert.equal(sentry.order,'auto')
+  assert.equal(escort.order,'guard')
+ }
+})
+
+test('both peers ignore CPU commands while an invite is paused',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(15)
+ guest.hide(true);step(8,null)
+ assert.equal(host.api.order(-1,'follow'),false)
+ assert.equal(guest.api.order(-1,'gather'),false)
+ guest.hide(false);step(30)
+ assert.ok(host.api.order(2,'guard'))
+ step(4)
+ assert.equal(guest.game.squad[2].order,'guard')
+ assert.equal(guest.game.squad[3].order,'auto')
+})
 
 test('CPU seats use host simulation, do not require a channel and get their own leaderboard',async()=>{
  const {host,guest,step}=await pair({cpu:true,holdInitial:true})

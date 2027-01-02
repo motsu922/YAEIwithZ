@@ -93,3 +93,86 @@ test('the escort can reach a survivor and spend its vaccine before they turn',()
  assert.equal(human.hp,35)
  assert.equal(bot.vaccine,0)
 })
+
+test('follow escorts the issuing guest away from the fire, then responds to new commands',()=>{
+ const {g,human,bot,run}=setup()
+ const guest=g.addMember(2)
+ Object.assign(guest,{x:14,z:7})
+ Object.assign(bot,{order:'follow',commander:2})
+ g.fire=16
+ run(208)
+ assert.ok(rules.dist(bot,guest)<4.5)
+ assert.equal(bot.wood,1)
+ bot.commander=0
+ run(106,{z:1})
+ assert.ok(rules.dist(bot,human)<5.5)
+ bot.order='guard'
+ run(161)
+ assert.ok(rules.dist(bot,g.fireplace)<4)
+ assert.equal(bot.wood,0)
+ assert.ok(g.fire>50)
+})
+
+test('a guard collects nearby wood, refuels and holds the camp while the caller leaves',()=>{
+ const {g,bot,human,run}=setup()
+ Object.assign(bot,{order:'guard',commander:0,x:-1.8,wood:0})
+ g.fire=10
+ g.items=[{kind:'food',x:-1.8,z:5,y:0},{kind:'log',x:-7,z:6,y:0},{kind:'log',x:-18,z:6,y:0}]
+ run(241,{x:1})
+ assert.ok(rules.dist(bot,g.fireplace)<3.5)
+ assert.ok(rules.dist(human,bot)>16)
+ assert.deepEqual(g.items.map(i=>i.x),[-1.8,-18])
+ assert.equal(g.logs,1)
+ assert.equal(bot.wood,0)
+ assert.ok(g.fire>50)
+})
+
+test('a fetch order delivers real crate supplies to the issuer, preserving equipment and human pickups',()=>{
+ const {g,human,bot,events,run}=setup()
+ const guest=g.addMember(2)
+ Object.assign(guest,{x:10,z:4})
+ Object.assign(bot,{order:'gather',commander:2})
+ g.items=[{kind:'food',x:6,z:4,y:0},{kind:'oil',x:0,z:7,y:0},{kind:'cache',x:-6,z:5,y:0,weapon:'shotgun'}]
+ run(93)
+ assert.deepEqual(g.items.map(i=>i.kind),['food','oil'])
+ assert.ok(rules.dist(bot,guest)>8)
+ assert.equal(bot.meal,1)
+ assert.equal(guest.meal,0)
+ run(271)
+ assert.equal(bot.shells,0)
+ assert.ok(bot.arsenal.includes('shotgun'))
+ assert.deepEqual([bot.ammo,bot.wood,bot.kit,bot.meal],[7,1,1,0])
+ assert.deepEqual([guest.ammo,guest.wood,guest.kit,guest.meal,guest.shells],[11,2,2,1,5])
+ assert.equal(human.ammo,7)
+ assert.equal(events.filter(e=>e.type==='pickup'&&e.recipient===2).length,12)
+})
+
+test('gatherers divide targets and giving a new order cancels the current search',()=>{
+ const {g,bot,human,run}=setup()
+ const second=g.addMember(2)
+ Object.assign(second,{x:0,z:4.5,cpu:true})
+ for(const m of [bot,second])Object.assign(m,{order:'gather',commander:0})
+ g.items=[{kind:'log',x:-5,z:5,y:0},{kind:'food',x:0,z:11,y:0}]
+ run(24)
+ assert.ok(bot.x<-1&&second.z>5.5)
+ bot.order='follow'
+ run(224)
+ assert.deepEqual(g.items.map(i=>i.kind),['log'])
+ assert.equal(human.meal,1)
+ assert.equal(human.wood,1)
+ assert.ok(rules.dist(bot,human)<4.5)
+})
+
+test('a collector returns before the next trip and stops collecting on auto',()=>{
+ const {g,bot,human,events,run}=setup()
+ Object.assign(bot,{order:'gather',commander:0})
+ g.items=[{kind:'log',x:0,z:6,y:0},{kind:'food',x:0,z:9,y:0}]
+ run(240)
+ assert.deepEqual(events.filter(e=>e.type==='pickup').map(e=>e.recipient),[undefined,0,undefined,0])
+ assert.equal(human.wood,2)
+ assert.equal(human.meal,1)
+ g.items.push({kind:'food',x:6,z:10,y:0})
+ Object.assign(bot,{order:'auto',commander:null})
+ run(84)
+ assert.equal(g.items.length,1)
+})

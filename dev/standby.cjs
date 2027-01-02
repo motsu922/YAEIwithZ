@@ -254,16 +254,15 @@ test('the first surge sends separate approaches while keeping eight metres from 
   g.joinSquad([0,1,2,3])
   for(const m of g.squad)if(m.slot)m.cpu=true
   for(const [i,m] of g.squad.entries())Object.assign(m,{x:i*.1,z:4,cpu:i!==0})
-  const directions=new Set()
   g.enemies.push=function(e){
    for(const m of g.squad)assert.ok(dist(e,m)>=8)
-   directions.add(Math.floor(Math.atan2(e.x,e.z-4)*2/Math.PI))
    return Array.prototype.push.call(this,e)
   }
   g.t=SURGE_AT-dt
   g.tick(dt)
   assert.equal(g.enemies.length,8)
-  assert.ok(directions.size>=3,'multiple attack sectors even at a crowded camp')
+  assert.ok([2,3].includes(g.gates.length))
+  assert.deepEqual(new Set(g.enemies.map(e=>e.entry)),new Set(g.gates),'the surge uses every fixed entrance')
  }
 })
 

@@ -121,3 +121,61 @@ test('the walk to the northeast corner and wait-until-dawn route is intercepted'
   assert.equal(g.p.grenade,1)
  }
 })
+
+test('each seeded forest offers two or three repeatable buildable entrances, carried through dawn',()=>{
+ const counts=new Set(),arrangements=new Set()
+ assert.deepEqual(night(502,{practice:true}).g.gates,[])
+ for(let seed=0;seed<100;seed++){
+  const land=terrain.make(),g=start(obstacles,seed,undefined,null,land)
+  counts.add(g.gates.length)
+  arrangements.add(JSON.stringify(g.gates))
+  assert.deepEqual(night(seed).g.gates,g.gates)
+  for(const gate of g.gates){
+   const {x,z,y,a}=gate
+   assert.ok(!land.nearCliff(x,z,.4))
+   assert.ok(!land.nearRoot(x,z,.4))
+   assert.ok(dist(gate,g.fireplace)>7)
+   assert.ok(g.gates.every(other=>other===gate||dist(other,gate)>=6))
+   for(const side of [1,-1]){
+    Object.assign(g.p,{x:x+side*Math.sin(a)*1.15,z:z+side*Math.cos(a)*1.15,y,a:a+(side===1?Math.PI:0)+.24})
+    const preview=g.buildSite('barricade')
+    assert.ok(preview&&dist(preview,gate)<.001,'usable build line in seed '+seed)
+   }
+  }
+  g.result='win'
+  const next=start(obstacles,seed+1,undefined,null,land,g)
+  assert.deepEqual(next.gates,g.gates)
+  for(const o of next.gates)assert.ok(!land.nearRoot(o.x,o.z,1.4))
+ }
+ assert.deepEqual([...counts].sort(),[2,3])
+ assert.equal(arrangements.size,100)
+})
+
+test('the fixed mouths contain every ordinary, boss and surge arrival across waves',()=>{
+ for(let seed=502;seed<509;seed++){
+  const {g}=night(seed)
+  g.joinSquad([0,1,2,3])
+  const map=structuredClone(g.gates),seen=new Set()
+  let arrivals=0,bosses=0
+  for(let frame=0;frame<60*195;frame++){
+   g.fire=55
+   g.tick(dt)
+   assert.deepEqual(g.gates.length,map.length)
+   for(const e of g.enemies){
+    const gate=e.entry
+    assert.ok(g.gates.includes(gate))
+    const dx=e.x-gate.x,dz=e.z-gate.z
+    assert.ok(dx*Math.sin(gate.a)+dz*Math.cos(gate.a)<-1.6)
+    assert.ok(Math.abs(dx*Math.cos(gate.a)-dz*Math.sin(gate.a))<1.25)
+    assert.ok(g.squad.every(m=>dist(m,e)>7.8))
+    arrivals++
+    if(e.elite)bosses++
+    seen.add(gate)
+   }
+   g.enemies.length=0
+  }
+  assert.deepEqual(g.gates,map)
+  assert.equal(seen.size,map.length)
+  assert.ok(arrivals>=4*(6+7+15+16+17)&&bosses>=4)
+ }
+})

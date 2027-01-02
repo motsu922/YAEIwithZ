@@ -221,10 +221,9 @@ test('blocked first-night arrivals retry the announced boss at the next opening'
  g.t=115.9
  g.rush=1
  const original=g.solids
- const ring=Array.from({length:60},(_,i)=>({
-  x:g.p.x+14*Math.sin(i*Math.PI/30),z:g.p.z+14*Math.cos(i*Math.PI/30),r:1
- }))
- g.solids=original.concat(ring)
+ // Block the full depth of each fixed entrance without touching camp.
+ const plugs=g.gates.map(o=>({x:o.x-7*Math.sin(o.a),z:o.z-7*Math.cos(o.a),r:6.5}))
+ g.solids=original.concat(plugs)
  step()
  const expected=g.omen.elite
  step(10)

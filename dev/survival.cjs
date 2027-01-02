@@ -305,6 +305,17 @@ function run(strategy, seed, emit) {
         // of headroom and refuel before a 20-second fire strike.
         x = (defend ? fire.x : -1.9) - p.x
         z = (defend ? fire.z + .95 : 3.55) - p.z
+        // Cover whichever side the visible group is approaching. Standing
+        // on the south rim all night can cost the fire a hit from the north.
+        if (defend && g.nearest < 5 && !g.holding) {
+          const threat = g.enemies.filter(e => !e.dead && g.sight(e) > .2)
+            .sort((a,b) => dist(a,fire) - dist(b,fire))[0]
+          if (threat) {
+            const d = Math.max(.1, dist(threat, fire))
+            x = fire.x + (threat.x - fire.x) * 1.2 / d - p.x
+            z = fire.z + (threat.z - fire.z) * 1.2 / d - p.z
+          }
+        }
         // Only commit to a hold with room to work. Release early if a
         // runner closes in so the player can swing the axe in time.
         if (g.holding && g.nearest < 2.65) g.cancelHold()

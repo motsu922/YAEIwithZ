@@ -110,6 +110,75 @@ function combat(g){
  g.enemies.length=0
 }
 
+const gateRows=g=>Array.from(g.gates,({x,z,y,a})=>[x,z,y,a])
+
+test('the host sends the exact entrances at launch, without adding them to snapshots',async()=>{
+ for(const options of [{},{publicMatch:true},{cpu:true}]){
+  const {host,guest,step}=await pair({train:true,...options})
+  if(options.cpu)host.api.cpu()
+  else host.api.start()
+  const start=host.out.shift()
+  assert.equal(start.type,'start')
+  const expected=gateRows(host.game)
+  assert.ok([2,3].includes(expected.length))
+  assert.deepEqual(start.gates,expected)
+  guest.receive(start)
+  assert.deepEqual(gateRows(guest.game),expected)
+  for(const frame of host.out.splice(0)){
+   assert.equal(frame.gates,undefined)
+   guest.receive(frame)
+  }
+  step(12,{},false,true)
+  assert.ok(host.out.some(frame=>frame.type==='state'))
+  for(const frame of host.out.splice(0)){
+   assert.equal(frame.gates,undefined)
+   guest.receive(frame)
+  }
+  assert.deepEqual(gateRows(guest.game),expected)
+ }
+})
+
+test('a drop-in and a later new seat inherit the original solo gates, not their local terrain draw',async()=>{
+ const drop=ZGame.start()
+ drop.tick(1/60)
+ drop.gates=[{x:8.02345,z:-5,y:0,a:-1.1},{x:-9,z:3,y:0,a:1.6},{x:1,z:10,y:0,a:Math.PI}]
+ const expected=gateRows(drop)
+ const {host,guest,step}=await pair({drop})
+ step(12)
+ for(const side of [host,guest])assert.deepEqual(gateRows(side.game),expected)
+ host.otherSeats=[]
+ host.join([0,1,2])
+ const added=host.otherSeats.filter(([,msg])=>msg.type==='start')
+ assert.equal(added.length,1)
+ assert.equal(added[0][0],2)
+ assert.deepEqual(added[0][1].gates,expected)
+ assert.equal(host.out.some(msg=>msg.type==='start'),false)
+})
+
+test('legacy starts suppress local entrances and a second start cannot move them',async()=>{
+ const {host,guest}=await pair({train:true})
+ host.api.start()
+ const start=host.out.shift()
+ const legacy={...start}
+ delete legacy.gates
+ guest.receive(legacy)
+ assert.equal(guest.game.gates.length,0)
+ guest.receive(start)
+ assert.equal(guest.game.gates.length,0)
+})
+
+test('malformed entrance counts, coordinates and headings are rejected before world creation',async()=>{
+ const good=[4,7,0,-1]
+ for(const gates of [null,{},[],[good],[good,good,good,good],[good,{}],[good,[1,2,3]],[good,[1,2,3,0,5]],
+  [good,[null,0,0,0]],[good,[0,'4',0,0]],[good,[0,0,false,0]],[good,[0,0,0,NaN]],
+  [good,[-33,0,0,0]],[good,[0,33,0,0]],[good,[0,0,18,0]],[good,[0,0,0,7]]]){
+  const {host,guest}=await pair({train:true})
+  host.api.start()
+  assert.throws(()=>guest.receive({...host.out.shift(),gates}),/Seat 1 failed: network/)
+  assert.equal(guest.game,undefined)
+ }
+})
+
 test('peer names are normalized for the lobby and match without copying them into world frames or bots',async()=>{
  const {host,guest,step}=await pair({train:true,names:[' 森　の  猫 ','Cafe\u0301']})
  const expected=['森 の 猫','Café']
@@ -1193,6 +1262,39 @@ test('guest cancellation during opening prep releases a CPU without spending woo
  }
 })
 
+test('a guest seals the marked opening and both peers see the first wave attack its panel',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ const g=host.game,gate=g.gates[0],builder=g.squad[1]
+ // Stand inside A and aim slightly off centre so this placement must snap.
+ Object.assign(builder,{x:gate.x+1.35*Math.sin(gate.a),z:gate.z+1.35*Math.cos(gate.a),a:gate.a+Math.PI+.15})
+ step(12)
+ const preview=guest.game.buildSite('barricade')
+ assert.ok(preview&&ZGame.dist(preview,gate)<.001)
+ guest.game.action('barricade')
+ step(85)
+ for(const {game} of [host,guest]){
+  assert.equal(game.squad[1].wood,0)
+  const [panel]=game.traps
+  assert.equal(panel.kind,'barricade')
+  assert.ok(ZGame.dist(panel,gate)<.001)
+  assert.ok(Math.abs(Math.cos(panel.a-gate.a))>.999)
+ }
+ // Return to camp so the first lane meets the spawn safety distance.
+ Object.assign(builder,{x:-.9,z:4.1})
+ g.prepLeft=0
+ step(ZGame.WAVE_CALM*60+10)
+ const attacker=g.enemies.find(e=>ZGame.dist(e,gate)<3)
+ assert.ok(attacker)
+ for(let t=0;t<180&&g.traps[0].hp===ZGame.BARRICADE_HP;t++)step(1)
+ step(6)
+ for(const {game} of [host,guest]){
+  assert.ok(game.traps[0].hp<ZGame.BARRICADE_HP)
+  assert.equal(game.traps[0].hp,g.traps[0].hp)
+  const e=game.enemies.find(o=>o.id===attacker.id)
+  assert.ok((e.x-gate.x)*Math.sin(gate.a)+(e.z-gate.z)*Math.cos(gate.a)<0)
+ }
+})
+
 test('a guest builds nonlethal cover that blocks both peers until the enemy breaks it',async()=>{
  const {host,guest,step}=await pair()
  const g=host.game
@@ -1707,16 +1809,21 @@ test('guest keeps a full four-person crowd plus turned survivors in sync',async(
 
 test('first wave has finite warning and hit radii on the guest, and enemies advance',async()=>{
  const {host,guest,step}=await pair()
- step(580)
+ // Measure on the approach. Later in the wave a walker can be stationary
+ // for an entire hit-and-recovery cycle while attacking cover.
+ step(ZGame.WAVE_CALM*60+15)
  assert.ok(guest.game.enemies.length)
  const enemy=guest.game.enemies[0],other=host.game.enemies.find(m=>m.id===enemy.id)
  const {x,z}=enemy
+ const gate=guest.game.gates.find(o=>ZGame.dist(o,enemy)<3)
+ assert.ok(gate)
  for(const key of ['r','reach','wind']){
   assert.ok(Number.isFinite(enemy[key])&&enemy[key]>0)
   assert.ok(Math.abs(enemy[key]-other[key])<.001)
  }
  step(45)
  assert.ok(Math.hypot(enemy.x-x,enemy.z-z)>.1)
+ assert.ok(ZGame.dist(gate,enemy)<ZGame.dist(gate,{x,z}))
 })
 
 test('an invitation survives 20 seconds in the background during the start handshake',async()=>{

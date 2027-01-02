@@ -214,7 +214,10 @@ test('barricades block bites and shots, take damage without hurting attackers an
   assert.equal(g.limit(0,3),3)
   assert.deepEqual(events.filter(v=>v.kind==='barricade').map(v=>v.type),['wallHit','wallHit','breach'])
   assert.equal(g.kills,0)
-  step(160)
+  // The first bite consumes a co-op vaccine. A second one must get
+  // through too, without relying on another spawn behind the defender.
+  for(let i=0;i<320&&target.hp;i++)step()
+  assert.equal(target.vaccine,0)
   assert.equal(target.hp,0)
  }
 })
@@ -260,4 +263,38 @@ test('a teammate can build in time to stop an already telegraphed Charger rush',
  assert.equal(e.hp,e.max)
  assert.ok(b.hp>0&&b.hp<BARRICADE_HP)
  assert.deepEqual([host.hp,guest.hp],[100,100])
+})
+
+test('blocking all marked entrances keeps arrivals outside until a real breach, then the same lane reopens',()=>{
+ for(const seed of [1,2]){
+  const g=start([],seed),p=g.p
+  const gates=structuredClone(g.gates)
+  g.prepare()
+  p.wood=g.gates.length
+  for(const gate of g.gates){
+   Object.assign(p,{x:gate.x+1.3*Math.sin(gate.a),z:gate.z+1.3*Math.cos(gate.a),a:gate.a+Math.PI-.22})
+   g.action('barricade')
+   assert.equal(g.holding.x,gate.x)
+   for(let i=0;i<69;i++)g.tick(dt)
+   g.cancelHold()
+   const b=g.traps.at(-1)
+   assert.deepEqual([b.x,b.z,b.hp],[gate.x,gate.z,BARRICADE_HP])
+   assert.ok(g.gateBlocked(gate))
+  }
+  assert.equal(p.wood,0)
+  Object.assign(p,{x:.3,z:3.1,a:Math.PI})
+  while(g.prepLeft)g.tick(dt)
+  g.t=9;g.tick(dt)
+  const [first]=g.enemies,[b]=g.traps
+  assert.equal(first.entry,g.gates[0])
+  for(let i=0;i<900&&b.hp;i++){
+   g.tick(dt)
+   if(b.hp)assert.ok(across(first,b)>0)
+  }
+  assert.equal(b.hp,0)
+  assert.equal(g.gateBlocked(g.gates[0]),false)
+  for(let i=0;i<180&&across(first,b)>0;i++)g.tick(dt)
+  assert.ok(across(first,b)<0)
+  assert.deepEqual(g.gates,gates)
+ }
 })

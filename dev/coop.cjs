@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,WAVE_CALM,FERAL_SECONDS,maxSquadEnemies,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,WAVE_CALM,TURN_SECONDS,FERAL_SECONDS,maxSquadEnemies,dist}=require('../simulation.js')
 function field(n=2,trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))
  g.joinSquad([0,1,2,3].slice(0,n))
@@ -11,7 +11,10 @@ function field(n=2,trees=[]){
 test('only two through four distinct members, one clock, individual supplies and a searchable vaccine',()=>{
  for(const invalid of [[0],[0,0],[0,4],[0,1,2,3,4]])assert.throws(()=>start().joinSquad(invalid))
  const {g,time,team:[a,b,c,d]}=field(4)
+ assert.equal(start().p.vaccine,0)
+ assert.deepEqual(g.squad.map(m=>m.vaccine),[1,1,1,1])
  assert.ok(g.items.some(i=>i.kind==='cache'&&i.vaccine))
+ assert.equal(g.give(b.slot,'vaccine'),false)
  assert.ok(g.give(b.slot,'wood'))
  assert.equal(a.wood,0);assert.equal(b.wood,2)
  assert.equal(g.give(b.slot,'wood'),false)
@@ -87,10 +90,10 @@ test('a shot wounds only the first teammate in its path and never awards a kill'
   const {g,team:[a,b,c],events}=field(3)
   Object.assign(a,{arsenal:['axe',gun],shells:2,rounds:2})
   g.action('swap',gun)
-  b.vaccine=1
   assert.ok(g.risk(0))
   g.action('attack',0)
   assert.equal(b.hp,0);assert.equal(b.down,1);assert.equal(b.vaccine,1)
+  assert.equal(b.turn,12)
   assert.equal(b.biterId,null)
   assert.equal(a.hp,100);assert.equal(c.hp,100)
   assert.equal(g.kills,0)
@@ -113,8 +116,9 @@ test('cover, range, nearer enemies, axes and the direction of fire matter',()=>{
 test('a vaccine is spent only on completed rescue, not on a tap, interruption, or duplicate help',()=>{
  const {g,time,team:[a,b,c]}=field(3)
  g.action('swap');g.action('attack',0)
+ a.vaccine=0
  assert.equal(g.revive(1),false)
- a.vaccine=c.vaccine=1
+ a.vaccine=1
  time(24)
  assert.ok(g.revive(1))
  g.select(c);assert.equal(g.revive(1),false)
@@ -131,19 +135,46 @@ test('a vaccine is spent only on completed rescue, not on a tap, interruption, o
  time(150)
  assert.ok(!b.feral)
 })
+test('only the patient receiving an injection pauses, even in the last second, and interruption resumes the timer',()=>{
+ const {g,time,team:[a,b,c]}=field(3)
+ g.t=WAVE_CALM;time(1);g.enemies=[]
+ for(const m of [b,c])Object.assign(m,{hp:0,down:1,turn:.8})
+ assert.ok(g.revive(b.slot))
+ time(45)
+ assert.equal(b.turn,.8)
+ assert.ok(c.turn>0&&c.turn<.06)
+ time(1,{0:{x:1}})
+ assert.equal(b.rescue,0)
+ assert.ok(Math.abs(b.turn-(.8-1/60))<1e-7)
+ assert.equal(a.vaccine,1)
+ c.turn=10
+ const left=b.turn
+ assert.ok(g.revive(b.slot))
+ time(179)
+ assert.equal(b.turn,left)
+ assert.ok(b.rescue>.99&&b.down&&!b.feral)
+ time(1)
+ assert.deepEqual([b.hp,b.turn,b.rescue,b.down,a.vaccine],[35,0,0,0,0])
+})
 test('a turned teammate survives a grenade but never leaves a revivable body when killed',()=>{
  const {g,time,team:[a,b],events}=field()
  g.t=WAVE_CALM;time(1);g.enemies.length=0
  const attacker=g.spawn('walker',0,8.4)
  time(60)
- assert.equal(b.hp,0);assert.ok(b.turn>5)
+ assert.equal(b.hp,65);assert.equal(b.vaccine,0);assert.equal(b.down,0)
+ for(let i=0;i<180&&!b.down;i++)time(1)
+ assert.equal(b.hp,0);assert.equal(b.turn,TURN_SECONDS-1/60)
  assert.equal(b.biterId,attacker.id)
  assert.equal(b.eliminated,0)
  g.enemies=g.enemies.filter(e=>e!==attacker)
- a.z=3;a.vaccine=1
- time(350)
+ a.z=3
+ time(12*60-2)
+ assert.ok(b.turn>0&&!b.feral)
+ time(1)
  const mutant=g.enemies.find(e=>e.feralSlot===1)
  assert.ok(mutant&&mutant.hp>180&&mutant.pace>3)
+ // A second group has spawned during the longer countdown. Isolate the mutant for kill credit.
+ g.enemies=[mutant]
  assert.equal(b.feral,1)
  assert.equal(b.eliminated,1)
  const before=dist(a,mutant)
@@ -166,14 +197,16 @@ test('a turned teammate survives a grenade but never leaves a revivable body whe
  assert.equal(g.kills,1)
  assert.equal(events.filter(e=>e.type==='contained'&&e.victim===1).length,1)
 })
-test('a successful pre-turn vaccine clears the bite camera target and cancels conversion',()=>{
+test('a rescue started seven seconds after the bite still clears the camera target and cancels conversion',()=>{
  const {g,time,team:[a,b]}=field()
+ b.vaccine=0
  g.t=WAVE_CALM;time(1);g.enemies.length=0
  const attacker=g.spawn('walker',0,8.4)
  time(60)
  assert.equal(b.biterId,attacker.id)
  g.enemies=[]
- a.vaccine=1
+ time(7*60)
+ assert.ok(b.turn>3&&b.turn<5)
  assert.ok(g.revive(1))
  time(180)
  assert.equal(b.hp,35)
@@ -255,13 +288,18 @@ test('seat churn cannot overflow snapshots, duplicate a slot marker or inflate f
  assert.equal(g.enemies.length,1)
  assert.equal(g.spawn('howler',-6,-7).max,320)
 })
-test('finishing a late revive is cancelled if the victim turns mid-treatment',()=>{
+test('interrupting a late injection resumes conversion without spending a vaccine',()=>{
  const {g,time,team:[a,b]}=field()
  g.t=WAVE_CALM
  Object.assign(b,{hp:0,down:1,turn:1})
  a.vaccine=1
  assert.ok(g.revive(1))
- time(60)
+ time(119)
+ assert.equal(b.turn,1);assert.ok(b.rescue>0)
+ time(1,{0:{x:1}})
+ time(58)
+ assert.ok(b.turn>0&&!b.eliminated)
+ time(1)
  assert.equal(b.eliminated,1)
  assert.equal(b.rescue,0)
  assert.equal(a.reviving,null)
@@ -279,9 +317,15 @@ test('day two drop-ins start fresh without copying the host’s weapons or suppl
  assert.equal(g.p.wood,9)
  assert.equal(g.p.weapon,'rifle')
  assert.equal(g.p.grenade,3)
+ assert.equal(g.p.vaccine,2)
+ assert.throws(()=>g.joinSquad([0,1],true))
+ assert.equal(g.p.vaccine,2)
  const fresh=start().p
- for(const m of [g.squad[1],g.addMember(3)])for(const key of ['wood','meal','vaccine','rounds','flashbang','grenade','weapon','gun','arsenal'])
-  assert.deepEqual(m[key],fresh[key])
+ for(const m of [g.squad[1],g.addMember(3)]){
+  assert.equal(m.vaccine,1)
+  for(const key of ['wood','meal','rounds','flashbang','grenade','weapon','gun','arsenal'])assert.deepEqual(m[key],fresh[key])
+ }
+ assert.equal(g.p.vaccine,2)
 })
 test('team light follows each active lantern, fading to zero at 6m, without changing solo range',()=>{
  const {g,team:[a,b]}=field()

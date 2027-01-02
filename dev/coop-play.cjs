@@ -221,14 +221,32 @@ async function main(){
    await page.waitForSelector('#squadOpen',{state:'attached',timeout:50000})
    await page.evaluate(()=>{
     const begin=ZGame.start,end=ZSquadUI.finish,rank=ZRank.finish
-    ZGame.start=(...args)=>window.live=begin(...args)
+    ZGame.start=(...args)=>{
+     const g=window.live=begin(...args),join=g.joinSquad
+     // Capture the initial stock before a bot can open a supply crate.
+     g.joinSquad=(...roster)=>{
+      const result=join(...roster)
+      window.entryDoses=g.squad.map(m=>m.vaccine)
+      return result
+     }
+     return g
+    }
     ZSquadUI.finish=(...args)=>{window.endCount++;return end(...args)}
     ZRank.finish=(...args)=>{window.rankCalls++;return rank(...args)}
    })
    if(waves)await page.evaluate(()=>{
-    const save=ZTeamRank.recordCpu
+    const save=ZTeamRank.recordCpu,openRoom=ZCoopNet.open
     window.waveRecords=[]
     ZTeamRank.recordCpu=row=>{waveRecords.push(row);save(row)}
+    window.signalPackets=[]
+    ZCoopNet.open=async options=>{
+     const connection=await openRoom(options),send=connection.send
+     connection.send=(to,data)=>{
+      if(data.type==='signal'||data.type==='signalReply')signalPackets.push(data.kind)
+      return send(to,data)
+     }
+     return connection
+    }
    })
    return page
   }
@@ -267,6 +285,56 @@ async function main(){
    await Promise.all(pages.slice(0,n).map((p,id)=>p.waitForFunction(([id,n])=>
     document.body.dataset.mode==='play'&&window.live?.waves&&live.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
+   await Promise.all(pages.slice(0,n).map(starterVaccine))
+  }
+  async function starterVaccine(page){
+   const [initial,current]=await page.evaluate(()=>[entryDoses,live.squad.map(m=>m.vaccine)])
+   assert.deepEqual(initial,initial.map(()=>1),'Every fresh seat must receive one dose')
+   // A late arrival uses addMember on the existing peers. Their entry
+   // snapshots predate the new seat, but their live world must include it.
+   if(dropin)assert.deepEqual(current,current.map(()=>1))
+   await page.waitForSelector('#vaccine:not([hidden])')
+   assert.equal(await page.textContent('#vaccine b'),'×1')
+  }
+  const marker=id=>'#squadCasualties > .casualty[data-slot="'+id+'"]'
+  async function cpuAmmo(page){
+   stage='CPU-only quick request for pistol ammo'
+   await page.tap('#squadSignal:enabled')
+   await page.waitForSelector('#squadSignals')
+   const badges=await page.locator('#squadSignals [data-signal] small:visible')
+    .evaluateAll(nodes=>nodes.map(el=>el.parentElement.dataset.signal).sort())
+   assert.deepEqual(badges,['ammo','fire','help','rally'])
+   await shot(page,'cpu-signals')
+   await page.evaluate(()=>{
+    // Non-empty reserves exclude the ordinary emergency donation. Only
+    // CPU2 has spare rounds, and already has an unrelated standing order.
+    const [me,donor,...rest]=live.squad
+    Object.assign(me,{x:.3,z:3.1,ammo:5,weapon:'pistol',gun:true})
+    Object.assign(donor,{x:-.9,z:4.1,ammo:9,order:'follow',commander:0})
+    for(const bot of rest)bot.ammo=0
+    const give=live.give
+    window.transfers=[]
+    live.give=(to,key)=>{
+     const sent=give(to,key)
+     if(sent)transfers.push([live.p.slot,to,key])
+     return sent
+    }
+   })
+   await page.tap('#squadSignals [data-signal=ammo]')
+   const answer='#squadMessages [data-slot="1"][data-signal=ok]'
+   await page.waitForSelector(answer,{timeout:4500})
+   assert.match(await page.textContent(answer),/CPU2.*了解/)
+   await page.locator('#hud .signalPin',{hasText:'CPU2'}).waitFor({state:'visible',timeout:3000})
+   await page.waitForFunction(()=>transfers.length>0,null,{timeout:7000})
+   assert.deepEqual(await page.evaluate(()=>{
+    const [me,donor]=live.squad
+    return [transfers,me.ammo,donor.ammo,donor.order,donor.commander]
+   }),[[[1,0,'ammo']],6,8,'follow',0])
+   await page.waitForFunction(selector=>{
+    const line=document.querySelector(selector)
+    return line&&Number(getComputedStyle(line).opacity)>.95
+   },answer,{timeout:3000})
+   await shot(page,'cpu-ammo')
   }
   async function quickSignals(host,guest){
    stage='localized quick signals between two teammates'
@@ -282,6 +350,7 @@ async function main(){
    await host.waitForSelector(panel)
    const choices=await host.locator(panel+' [data-signal]:visible').evaluateAll(nodes=>nodes.map(b=>b.dataset.signal).sort())
    assert.deepEqual(choices,['ammo','fire','help','ok','rally','thanks'])
+   assert.equal(await host.locator(panel+' [data-signal] small:visible').count(),0)
    assert.equal(await host.locator(panel+' :is(input,textarea,[contenteditable])').count(),0)
    await shot(host,'signals')
    await host.tap('#squadSignalsClose')
@@ -318,6 +387,7 @@ async function main(){
    await send(host,0,'help',['助けて','Help!'])
    await send(guest,1,'thanks',['ありがとう','Thanks!'])
    await shot(host,'signals-echo')
+   for(const p of pages)assert((await p.evaluate(()=>signalPackets.length))>0)
    stage='quick signals fade and controls unlock'
    await Promise.all(pages.map(async p=>{
     await p.waitForSelector(feed+' [data-signal],#hud .signalPin',{state:'detached',timeout:6500})
@@ -443,7 +513,7 @@ async function main(){
    await host.tap(humans===1?'#squadCpu':'#squadFill')
    if(humans===1)await host.tap('#squadCpuLocal')
    await inGame(4)
-   if(humans===1)assert(await host.isHidden('#squadSignal'),'CPU companions do not receive human quick signals')
+   await Promise.all(pages.map(p=>p.waitForSelector('#squadSignal:enabled')))
    await Promise.all(pages.map(p=>p.waitForFunction(n=>live.t>0&&
     live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
     document.querySelectorAll('#squadStrip > span.cpu[aria-label*="CPU"]').length===4-n,humans)))
@@ -646,6 +716,7 @@ async function main(){
    }
    async function leaveSolo(page){
     await page.waitForFunction(()=>document.body.dataset.mode==='play'&&window.live?.t>0&&!live.squad)
+    assert.equal(await page.evaluate(()=>live.p.vaccine),0)
     assert.deepEqual(await page.evaluate(()=>[opens,rtcCount]),[[],0])
     await page.tap('#pause')
     await page.tap('#back')
@@ -793,7 +864,8 @@ async function main(){
     }else await page.tap('#squadTrain')
     await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
      live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
-    assert(await page.isHidden('#squadSignal'),'Training with an open room is still CPU-only')
+    await starterVaccine(page)
+    await page.waitForSelector('#squadSignal:enabled')
     if(roomCount)assert.equal(await page.innerText('#waveBack b'),roomCount+'/4')
     await page.evaluate(()=>{
      // Cross one real boundary and make inventory carry-over detectable.
@@ -867,9 +939,14 @@ async function main(){
    await host.waitForFunction(()=>document.querySelector('#waveBack b')?.textContent==='2/4')
    assert.equal(await guest.locator('#squadRoster .occupied').count(),2)
    assert.equal(await host.evaluate(()=>live.squad.filter(m=>m.cpu).length),3)
-   assert(await host.isHidden('#squadSignal'),'A lobby visitor is not in the current match')
+   stage='local CPU training signals must never reach waiting peers'
+   await host.tap('#squadSignal:enabled')
+   await host.tap('#squadSignals [data-signal=thanks]')
+   await host.waitForSelector('#squadMessages [data-slot="0"][data-signal=thanks]')
+   assert.equal(await guest.locator('#squadMessages [data-signal]').count(),0)
    await shot(host,'wave-wait')
    await cpuWhileWaiting(guest,2)
+   for(const page of pages)assert.deepEqual(await page.evaluate(()=>signalPackets),[])
    await checkPeers([1,1])
    stage='return without closing room'
    await host.tap('#waveBack')
@@ -903,6 +980,7 @@ async function main(){
    await host.tap('#squadCpu')
    await host.tap('#squadCpuLocal')
    await inGame(4)
+   await cpuAmmo(host)
    await host.tap('#squadLeave')
    await host.tap('#squadExit')
    await host.tap('#squadOpen')
@@ -1064,9 +1142,25 @@ async function main(){
    await guest.waitForFunction(()=>live.t>.15&&document.querySelector('#squadSync').hidden)
   }
   await shot(guest,'guest')
-  stage='guest can act while the host is down'
-  await host.evaluate(()=>Object.assign(live.squad[0],{hp:0,down:1,turn:0}))
+  stage='a distant casualty points to the host without blocking the guest'
+  await host.evaluate(()=>{
+   const [me,friend]=live.squad
+   Object.assign(me,{hp:0,down:1,turn:0,x:friend.x+22,z:friend.z})
+  })
   await host.waitForSelector('#squadWatch')
+  const distant=marker(0)+'.offscreen'
+  await guest.waitForSelector(distant+' .casualtyArrow')
+  assert.equal(await guest.textContent(distant+' b'),'P1')
+  await guest.waitForFunction(sel=>document.querySelector(sel+' .casualtyMeters')?.textContent==='22 m',distant)
+  assert(await guest.isHidden(distant+' .casualtyTime'))
+  assert(await guest.locator(distant).evaluate(el=>{
+   const r=el.getBoundingClientRect(),box=el.parentElement.getBoundingClientRect()
+   const arrow=el.querySelector('.casualtyArrow').getBoundingClientRect()
+   return Math.abs(r.right-box.right)<=1&&r.top>=0&&r.bottom<=innerHeight&&arrow.right>r.right&&
+    arrow.right<=innerWidth&&getComputedStyle(el).pointerEvents==='none'
+  }),'Offscreen marker should stay inside the right edge and pass through taps')
+  assert.equal(await host.locator(marker(0)).count(),0)
+  await shot(guest,'down-far')
   await guest.tap('#lamp')
   await Promise.all(pages.map(p=>p.waitForFunction(()=>!live.squad[1].lantern)))
   stage='host disconnection'
@@ -1076,6 +1170,7 @@ async function main(){
   assert(await guest.innerText('#squadError'))
   await guest.tap('#squadCancel')
   for(const p of pages)await p.waitForSelector('body[data-mode=intro] #squadOpen')
+  await guest.waitForSelector(marker(0),{state:'detached'})
   if(background){
    assert.deepEqual(errors,[])
    console.log('OK: permission error → retry, 28s host suspension, guest wait notice, resume, same-machine private play')
@@ -1121,7 +1216,7 @@ async function main(){
   await host.evaluate(()=>{
    const tick=live.tick
    live.tick=(...args)=>{
-    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.fixture)
+    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.fixture&&(!e.oneBite||e.windup>0))
     for(const e of live.enemies){
      if(e.feralSlot!=null)e.cool=10
      // Allow a screenshot on slow software renderers without losing the tell.
@@ -1221,27 +1316,58 @@ async function main(){
   await host.tap('#squadSupplies [data-give=kit]')
   await Promise.all(pages.map(p=>p.waitForFunction(id=>
    live.squad[0].kit===0&&live.squad.find(m=>m.slot===id).kit===2,recipient)))
-  stage='revival'
-  await host.evaluate(id=>{
-   live.squad[0].vaccine=1
-   Object.assign(live.squad.find(p=>p.slot===id),{down:1,hp:0,rescue:0,lantern:false})
+  stage='the first bite consumes only the victim’s starting dose'
+  const bite=()=>host.evaluate(id=>{
+   // One impact per attacker, at a safe point in a combat phase even on
+   // devices where the preceding supply interactions took a full wave.
+   if(live.waves.quiet||live.waves.remaining<15)live.t=live.waves.origin+ZGame.WAVE_CYCLE+5
+   const victim=live.squad.find(p=>p.slot===id)
+   Object.assign(live.spawn('walker',victim.x,victim.z+.95),
+    {fixture:true,oneBite:true,windup:.1,victim:id,a:Math.PI})
+  },recipient)
+  await bite()
+  await Promise.all(pages.map(p=>p.waitForFunction(id=>{
+   const victim=live.squad.find(m=>m.slot===id)
+   return victim.hp===65&&!victim.down&&!victim.vaccine&&live.squad[0].vaccine===1
+  },recipient)))
+  assert.equal(await host.locator(marker(recipient)).count(),0)
+  stage='second bite opens the 12 second rescue window'
+  await bite()
+  await host.waitForFunction(id=>{
+   const patient=live.squad.find(m=>m.slot===id)
+   return patient.down&&patient.turn>10&&patient.turn<=12
   },recipient)
   await follower.waitForSelector('#squadWatch.down')
   await host.waitForSelector('#squadStrip .down')
   assert.equal(await host.locator('#squadStrip .down .squadAmmo').count(),0)
+  const nearby=marker(recipient)
+  await host.waitForSelector(nearby+' .casualtyTime')
+  assert.equal(await host.textContent(nearby+' b'),'P'+(recipient+1))
+  assert.match(await host.textContent(nearby+' .casualtyTime'),/^(?:[1-9]|1[012])s$/)
+  assert.equal(await follower.locator(nearby).count(),0,'The victim should not see their own rescue marker')
+  await shot(host,'down-near')
+  stage='revival'
   await follower.tap('#squadDeadLeave')
   await follower.waitForSelector('#squadConfirm')
+  await host.evaluate(()=>{live.squad.at(-1).turn=2.6})
   await host.tap('#squadRevive')
+  await host.waitForSelector(nearby+'.rescuing')
+  assert.equal(await host.locator(nearby+'.urgent').count(),0)
+  const pausedAt=await host.evaluate(()=>live.squad.at(-1).turn)
+  assert.ok(pausedAt>0&&pausedAt<3)
   await Promise.all(pages.map(p=>p.waitForFunction(id=>{
    const m=live.squad.find(m=>m.slot===id)
    return !m.hp&&m.rescue>0&&m.rescue<1
   },recipient)))
   await shot(host,'revive')
+  await host.waitForFunction(()=>live.squad.at(-1).rescue>=.5)
+  assert.equal(await host.evaluate(()=>live.squad.at(-1).turn),pausedAt)
   await Promise.all(pages.map(p=>p.waitForFunction(id=>{
    const m=live.squad.find(m=>m.slot===id)
    return m.hp===35&&!m.down&&!m.rescue&&live.squad[0].vaccine===0
   },recipient)))
   await follower.waitForSelector('#squadWatch',{state:'hidden'})
+  await Promise.all(pages.map(p=>p.waitForSelector(nearby,{state:'detached'})))
   await follower.waitForSelector('body:not(.squadLoss):not(.squadDead) #fight')
   assert(!await follower.isVisible('#squadConfirm'))
   stage='friendly fire and conversion'
@@ -1250,8 +1376,12 @@ async function main(){
    live.action('attack',0)
   })
   await Promise.all(pages.map(p=>p.waitForFunction(()=>live.squad.at(-1).down&&live.squad.at(-1).turn>0)))
+  await host.waitForSelector(nearby)
+  await host.evaluate(()=>{live.squad.at(-1).turn=4.9})
+  await host.waitForSelector(nearby+'.urgent .casualtyTime')
   await host.evaluate(()=>{live.squad.at(-1).turn=.5})
   await Promise.all(pages.map(p=>p.waitForFunction(id=>live.squad.at(-1).feral&&live.enemies.some(e=>e.feralSlot===id),recipient)))
+  await Promise.all(pages.map(p=>p.waitForSelector(nearby,{state:'detached'})))
   await shot(host,'turned')
   stage='spectator'
   await follower.waitForSelector('#squadWatch')

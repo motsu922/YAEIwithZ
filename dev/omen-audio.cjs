@@ -8,12 +8,15 @@ const sound=fs.readFileSync(path.join(__dirname,'../sound.js'),'utf8')
 
 // Run the real procedural audio generator. Stand in only for the Web Audio
 // nodes so tests can check source timing and rendered PCM without a speaker.
-function mixer(){
+function mixer(loadCalls=false){
+ let ctx
  const sources=[],panners=[],events={}
- const param=()=>({exponentialRampToValueAtTime(){},linearRampToValueAtTime(){},cancelScheduledValues(){},setValueAtTime(){},setTargetAtTime(v){this.target=v}})
+ const param=()=>({exponentialRampToValueAtTime(){},linearRampToValueAtTime(value){this.peak=value},cancelScheduledValues(){},setValueAtTime(){},setTargetAtTime(v){this.target=v}})
  const node=extra=>({connect(next){this.next=next;return next},disconnect(){},...extra})
  const document={hidden:false,addEventListener(name,fn){events[name]=fn}}
- const window={AudioContext:class{
+ const window={fetch:loadCalls?async name=>({ok:true,arrayBuffer:async()=>name}):null,AudioContext:class{
+  constructor(){ctx=this}
+  async decodeAudioData(name){return {name,duration:1.6}}
   state='running'
   currentTime=3
   destination=node()
@@ -34,18 +37,60 @@ function mixer(){
  Function('window','document','setTimeout',sound)(window,document,()=>{})
  const api=window.ZSound
  api.start()
- return {api,sources,panners,hide(){document.hidden=true;events.visibilitychange()}}
+ return {api,ctx,sources,panners,hide(){document.hidden=true;events.visibilitychange()}}
 }
 
-test('a quiet forest leaves only the campfire loop and its attack cues',()=>{
+test('no ambient loops play in the forest and hits on the fire still have a cue',()=>{
  const {api,sources}=mixer()
  api.update({danger:0,fire:0,hp:1,pulse:0})
- assert.equal(sources.length,1)
- assert.equal(sources[0].loop,true)
- assert.equal(sources[0].next.next.gain.target,0)
- api.play('fireHit')
+ assert.equal(sources.length,0)
+  api.play('fireHit')
  assert(sources.length>2)
- assert.equal(sources.filter(src=>src.loop).length,1)
+ assert.equal(sources.filter(src=>src.loop).length,0)
+})
+
+test('each species has its own local sample, with pack suppression, paired spacing and muting',async()=>{
+ const {api,ctx,sources}=mixer(true)
+ await new Promise(done=>setImmediate(done))
+ const player={x:0,z:0},left={x:-5,z:2},right={x:5,z:0}
+ const kinds=['hound','guard','spitter','charger','howler']
+ for(const elite of kinds){
+  const at=sources.length
+  assert(api.play(elite+'Arrive',0,left,player))
+  assert.equal(sources.length,at+1)
+  const v=sources.at(-1)
+  assert.equal(v.buffer.name,'assets/boss-'+elite+'.mp3')
+  assert(v.next.next.pan.value<0&&v.next.gain.value>0&&v.next.gain.value<=.23)
+  if(at)assert(v.time>sources[at-1].time+1)
+  for(let n=0;n<4;n++)api.play('snarl',0,{...left,elite},player)
+  assert.equal(sources.length,at+1)
+  ctx.currentTime+=1.12
+ }
+ ctx.currentTime+=12
+ api.update({player,hp:1,fire:0,enemies:[{...right,elite:'guard',hp:100}]})
+ assert.equal(sources.at(-1).buffer.name,'assets/boss-guard.mp3')
+ assert(sources.at(-1).next.next.pan.value>0)
+ const end=sources.length
+ api.mute(true)
+ assert(sources.every(s=>s.end<=ctx.currentTime+.06))
+ api.play('guardArrive',0,right,player)
+ assert.equal(sources.length,end)
+})
+
+test('normal infected have subdued calls and cannot stack snarls',()=>{
+ const {api,ctx,sources}=mixer()
+ for(const [key,gain] of [['roar',.17],['distant',.095],['snarl',.235]]){
+  const i=sources.length
+  api.play(key)
+  assert.equal(sources[i].next.next.gain.peak,gain)
+ }
+ const n=sources.length
+ ctx.currentTime+=.45
+ api.play('snarl')
+ assert.equal(sources.length,n)
+ ctx.currentTime+=.2
+ api.play('snarl')
+ assert(sources.length>n)
 })
 
 test('all five approaching threats grow clearer and louder, in a single directional voice',()=>{

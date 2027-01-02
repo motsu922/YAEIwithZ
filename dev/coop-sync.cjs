@@ -8,14 +8,14 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,cpuWait=false,preparing=false,respond,drop}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[],surges:0,fireHits:[],signals:[]},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
-   init(api){p.api=api},lobby(){},play(){p.playing=true},
+   init(api){p.api=api},lobby(){},play(){p.playing=true},dropStatus(){},
    hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
    finish(win,kills,waves){p.result={win,kills,waves}},
    training(n){p.training=n},trainingRoster(n){p.training=n},
@@ -33,16 +33,29 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
     assert.equal(to,1-slot)
     if(p.blockStates&&data.type==='state')return false
     if(p.blockSignals&&data.type==='signal')return false
+    if(p.blockReplies&&data.type==='signalReply')return false
     p.out.push(JSON.parse(JSON.stringify(data)))
     return true
    }}
   }}
+  const ZTeammates={create(...args){
+   const drive=require('../teammates.js').create(...args)
+   if(respond)drive.signal=(g,actor,kind)=>{
+    assert.equal(g,p.game)
+    assert.ok(g.squad.includes(actor)&&!actor.cpu)
+    ;(p.requests??=[]).push([actor.slot,kind])
+    return respond(g,actor,kind)
+   }
+   return drive
+  }}
   const controller=vm.runInNewContext(source,{
-   document,ZGame,ZTeammates:require('../teammates.js'),ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
+   document,ZGame,ZTeammates,ZSquadUI,ZCoopNet,ZTeamRank,AbortController,addEventListener(){},
    performance:{now:()=>now},crypto:{getRandomValues:arr=>arr.fill(502)},
    createZScores:()=>({newId:()=>'a'.repeat(32)})
   })
-  p.engine=controller.init({view:{obstacles:[]},standardize:()=>false,
+  const view={obstacles:[]}
+  if(drop)view.terrain={roots:[],height:()=>0,rootAt:()=>false}
+  p.engine=controller.init({view,standardize:()=>false,
    onSignal:(slot,kind)=>p.signals.push([slot,kind]),
    emit(e){
     if(e.type==='restock')p.notices++
@@ -72,14 +85,15 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
    if(input!==null)guest.engine.hud()
   }
  }
- await host.api.connect({mode:publicMatch?'public':'private',cpuWait})
+ if(drop)host.engine.listen(drop,502)
+ else await host.api.connect({mode:publicMatch?'public':'private',cpuWait})
  await guest.api.connect({mode:'join',code:'a'.repeat(32)})
  host.join();guest.join()
  if(train)return {host,guest,step}
  if(cpu){
   guest.api.cpu();assert.equal(guest.playing,undefined)
   host.api.cpu()
- }else host.api.start()
+ }else if(!drop)host.api.start()
  if(holdInitial)guest.receive(host.out.shift())
  else deliver(host,guest)
  assert.ok(host.playing&&guest.playing)
@@ -93,6 +107,40 @@ function combat(g){
  g.tick(1/60)
  g.enemies.length=0
 }
+
+test('one starting vaccine per human and CPU on both screens, with no refills on roster refresh or resume',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true})
+ step(6)
+ const stock=p=>Array.from(p.game.squad,m=>m.vaccine)
+ for(const p of [host,guest])assert.deepEqual(stock(p),[1,1,1,1])
+ for(const m of host.game.squad)m.vaccine=0
+ step(6)
+ guest.hide(true);step(10);guest.hide(false)
+ host.join();guest.join();step(10)
+ for(const p of [host,guest])assert.deepEqual(stock(p),[0,0,0,0])
+})
+
+test('public solo conversion grants the host one dose exactly once, including after all guests leave and new ones arrive',async()=>{
+ const drop=ZGame.start()
+ drop.tick(1/60)
+ const survivor=drop.p
+ Object.assign(survivor,{ammo:2,vaccine:1})
+ const {host,guest,step}=await pair({drop})
+ step(6)
+ assert.equal(host.game,drop)
+ assert.equal(host.game.squad[0],survivor)
+ for(const side of [host,guest]){
+  assert.equal(side.game.squad[0].ammo,2)
+  assert.deepEqual(Array.from(side.game.squad,m=>m.vaccine),[2,1])
+ }
+ survivor.vaccine=0
+ host.dropGuest()
+ assert.equal(drop.squad.length,1)
+ host.otherSeats=[]
+ host.join([0,2])
+ host.join([0,2])
+ assert.deepEqual(Array.from(drop.squad,m=>[m.slot,m.vaccine]),[[0,0],[2,1]])
+})
 
 test('quick calls use the host echo, stay off the action queue and cool down per speaker during frozen prep',async()=>{
  const {host,guest,step}=await pair({preparing:true})
@@ -152,9 +200,10 @@ test('the host strips impersonation and arbitrary data, rate limits raw packets 
  assert.deepEqual(guest.signals,[[3,'ammo'],[2,'ok'],[0,'rally']])
 })
 
-test('only connected human players signal, including a casualty but never their spectator camera',async()=>{
+const accept=g=>({slot:g.squad.find(m=>m.cpu).slot,kind:'ok'})
+test('the actual casualty signals to a CPU even when the camera selects someone else',async()=>{
  for(const slot of [0,1]){
-  const {host,guest,step}=await pair({cpu:true,preparing:true})
+  const {host,guest,step}=await pair({cpu:true,preparing:true,respond:accept})
   const sender=[host,guest][slot]
   step(5)
   Object.assign(host.game.squad[slot],{hp:0,turn:6,down:1})
@@ -162,35 +211,163 @@ test('only connected human players signal, including a casualty but never their 
   assert.notEqual(sender.game.p.slot,slot)
   assert.ok(sender.api.signal('help'))
   step(93)
-  assert.deepEqual(host.signals,[[slot,'help']])
+  assert.deepEqual(host.signals,[[slot,'help'],[2,'ok']])
   assert.deepEqual(guest.signals,host.signals)
+  assert.deepEqual(host.requests,[[slot,'help']])
+  assert.equal(guest.requests,undefined)
   host.game.squad[slot].eliminated=1
   step(4)
   assert.equal(sender.api.canSignal(),false)
   assert.equal(sender.api.signal('ok'),false)
   if(slot)host.receive({type:'signal',kind:'ok'})
-  assert.equal(host.signals.length,1)
+  assert.equal(host.signals.length,2)
  }
- const {host,guest,step}=await pair({cpu:true})
+ const {host,guest,step}=await pair({cpu:true,respond:accept})
  step(5)
  host.dropGuest()
  assert.ok(host.game.squad.some(m=>m.cpu))
- assert.equal(host.api.signal('thanks'),false)
+ assert.ok(host.api.signal('rally'))
  host.receive({type:'signal',kind:'help'})
- assert.deepEqual(host.signals,[])
+ assert.deepEqual(host.signals,[[0,'rally'],[2,'ok']])
  guest.receive({type:'signal',kind:'fire',slot:3})
  assert.deepEqual(guest.signals,[])
 })
 
-test('signals are disabled in a lobby and a local CPU practice game even when another human is waiting',async()=>{
- const {host,guest}=await pair({train:true})
+test('lobbies are silent and CPU training calls are local even while a real guest waits',async()=>{
+ const {host,guest,step}=await pair({train:true,respond:accept})
  for(const p of [host,guest]){
   assert.equal(p.api.canSignal(),false)
   assert.equal(p.api.signal('rally'),false)
   p.api.train()
-  assert.equal(p.api.signal('rally'),false)
+  assert.ok(p.api.canSignal())
+  assert.ok(p.api.signal('rally'))
+  assert.equal(p.api.signal('fire'),false)
+  assert.deepEqual(p.signals,[[0,'rally'],[1,'ok']])
+  assert.deepEqual(p.requests,[[0,'rally']])
   assert.equal(p.out.length,0)
  }
+ host.api.stopTraining()
+ assert.equal(host.api.canSignal(),false)
+ host.api.start()
+ step(6)
+ assert.ok(guest.api.signal('help'))
+ step(2)
+ for(const p of [host,guest]){
+  assert.deepEqual(p.signals,[[0,'rally'],[1,'ok'],[1,'help']])
+  assert.equal(p.requests.length,1)
+ }
+})
+
+test('public training keeps its local calls and cooldown after losing the lobby',async()=>{
+ const {host,step}=await pair({publicMatch:true,cpuWait:true,train:true,respond:accept})
+ assert.ok(host.engine.signal('ammo'))
+ host.disconnect()
+ assert.equal(host.engine.signal('fire'),false)
+ step(93, null)
+ assert.ok(host.engine.signal('fire'))
+ assert.deepEqual(host.signals,[[0,'ammo'],[1,'ok'],[0,'fire'],[1,'ok']])
+ assert.deepEqual(host.out,[])
+})
+
+test('a player with three CPUs can request support without a network seat',async()=>{
+ const {host}=await pair({train:true,respond:accept})
+ host.dropGuest()
+ host.api.cpu()
+ assert.ok(host.engine.canSignal())
+ assert.ok(host.api.signal('help'))
+ assert.equal(host.api.signal('help'),false)
+ assert.deepEqual(host.signals,[[0,'help'],[1,'ok']])
+ assert.deepEqual(host.out,[])
+})
+
+test('only the authority dispatches a CPU and its queued reply never duplicates the human call',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true,respond:accept})
+ step(5)
+ host.blockReplies=true
+ assert.ok(guest.engine.signal('fire'))
+ step(6)
+ assert.deepEqual(host.signals,[[1,'fire'],[2,'ok']])
+ assert.deepEqual(guest.signals,[[1,'fire']])
+ host.blockReplies=false
+ step(94)
+ assert.deepEqual(host.signals,guest.signals)
+ assert.ok(host.api.signal('rally'))
+ step(94)
+ assert.deepEqual(guest.signals.slice(-2),[[0,'rally'],[2,'ok']])
+ assert.ok(host.api.signal('ok'))
+ assert.ok(guest.api.signal('thanks'))
+ step(4)
+ assert.deepEqual(host.signals.slice(-2),[[0,'ok'],[1,'thanks']])
+ assert.deepEqual(host.requests,[[1,'fire'],[0,'rally']])
+ assert.deepEqual(guest.signals,host.signals)
+ assert.equal(guest.requests,undefined)
+})
+
+test('busy CPU and missing ammunition are reported only to the human who called',async()=>{
+ for(const [kind,reply] of [['ammo','noAmmo'],['help','busy'],['fire','busy'],['rally','busy']]){
+  const {host,guest,step}=await pair({cpu:true,preparing:true,respond:()=>null})
+  step(4)
+  assert.ok(guest.engine.signal(kind))
+  step(3)
+  assert.deepEqual(guest.signals,[[1,kind],[-1,reply]])
+  assert.deepEqual(host.signals,[[1,kind]])
+  assert.ok(host.engine.signal(kind))
+  step(3)
+  assert.deepEqual(host.signals,[[1,kind],[0,kind],[-1,reply]])
+  assert.deepEqual(guest.signals,[[1,kind],[-1,reply],[0,kind]])
+ }
+})
+
+test('the real CPU driver acknowledges a guest rally and only notifies that guest of exhausted ammo',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ step(4)
+ assert.ok(guest.engine.signal('rally'))
+ step(95)
+ assert.equal(host.signals.length,2)
+ const [slot,reply]=host.signals[1]
+ assert.ok(host.game.squad.some(m=>m.slot===slot&&m.cpu))
+ assert.equal(reply,'ok')
+ assert.deepEqual(guest.signals,host.signals)
+ for(const m of host.game.squad)if(m.cpu)m.ammo=m.rounds=m.shells=0
+ assert.ok(guest.engine.signal('ammo'))
+ step(4)
+ assert.deepEqual(host.signals.slice(2),[[1,'ammo']])
+ assert.deepEqual(guest.signals.slice(2),[[1,'ammo'],[-1,'noAmmo']])
+})
+
+test('a real guest call moves exactly one round from the responding CPU in both worlds',async()=>{
+ const {host,guest,step}=await pair({cpu:true})
+ // Two rounds avoids the bot's normal auto-gift to a player with zero.
+ host.game.squad[1].ammo=2
+ step(4)
+ const before=host.game.squad.map(m=>m.ammo)
+ assert.ok(guest.api.signal('ammo'))
+ step(36)
+ const donor=host.signals[1][0]
+ assert.ok(host.game.squad[donor].cpu)
+ for(const peer of [host,guest]){
+  assert.deepEqual(peer.signals,[[1,'ammo'],[donor,'ok']])
+  assert.deepEqual(peer.game.squad.map(m=>m.ammo),
+   before.map((n,i)=>i===1?n+1:i===donor?n-1:n))
+ }
+})
+
+test('a guest cannot impersonate the CPU, solicit repeated responses or forge a refusal',async()=>{
+ const {host,guest,step}=await pair({cpu:true,preparing:true,respond:accept})
+ step(4)
+ const fake={type:'signalReply',requester:1,slot:2,kind:'ok'}
+ host.receive(fake)
+ guest.receive(fake)
+ guest.receive({...fake,slot:-1,kind:'busy'})
+ host.receive({type:'signal',slot:-1,kind:'noAmmo'})
+ assert.deepEqual(host.signals,[])
+ assert.deepEqual(guest.signals,[])
+ for(let i=0;i<8;i++)host.receive({type:'signal',kind:'help',slot:2,requester:3})
+ step(3)
+ guest.receive(fake)
+ guest.receive({...fake,slot:-1,kind:'busy'})
+ assert.deepEqual(host.requests,[[1,'help']])
+ for(const p of [host,guest])assert.deepEqual(p.signals,[[1,'help'],[2,'ok']])
 })
 
 test('transient congestion does not duplicate calls or make a rejected guest send consume cooldown',async()=>{
@@ -242,6 +419,7 @@ test('each waiting player can train locally while the real game stays in the lob
  for(const p of [host,guest]){
   assert.equal(p.training,2)
   assert.equal(p.game.p.slot,0)
+  assert.deepEqual(Array.from(p.game.squad,m=>m.vaccine),[1,1,1,1])
   assert.equal(p.game.waves.breakLeft,0)
   assert.equal(p.out.length,0)
  }
@@ -522,6 +700,10 @@ test('CPU fills nonconsecutive vacancies up to four and never waits for a bot ac
   if(seats.length===4){assert.equal(world,undefined);continue}
   assert.equal(world.squad.length,4)
   assert.ok(world.squad.every(m=>!!m.cpu===!seats.includes(m.slot)))
+  if(seats.length===1){
+   assert.ok(api.canSignal()&&api.signal('thanks'))
+   assert.equal(sent.length,0)
+  }
   assert.ok(api.order(-1,'barricade'))
   assert.ok(world.squad.every(m=>m.cpu?m.duty==='barricade':m.duty===undefined))
   assert.ok(sent.every(({to})=>to&&seats.includes(to)))
@@ -545,8 +727,8 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
   step(12)
   const patient=1-medic,worlds=[host.game,guest.game],helper=medic?guest:host
   host.game.t=ZGame.WAVE_SECONDS
-  Object.assign(host.game.squad[medic],{x:0,z:6,vaccine:1})
-  Object.assign(host.game.squad[patient],{x:1,z:6,hp:0,down:1,turn:6})
+  Object.assign(host.game.squad[medic],{x:0,z:6})
+  Object.assign(host.game.squad[patient],{x:1,z:6,hp:0,down:1,turn:12})
   step(6)
   if(medic){
    // A remote move cancels the injection without spending the dose.
@@ -568,7 +750,7 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
    assert.equal(world.squad[medic].vaccine,1)
    assert.equal(world.squad[medic].reviving,patient)
    const m=world.squad[patient]
-   assert.equal(m.turn,6)
+   assert.equal(m.turn,12)
    assert.equal(m.hp,0)
    assert.ok(m.rescue>.97&&m.rescue<1)
   }
@@ -914,7 +1096,7 @@ test('guest death keeps the attacker and personal identity separate from the spe
  for(const world of [g,guest.game]){
   assert.equal(world.p.slot,0)
   assert.equal(world.squad[1].biterId,e.id)
-  assert.ok(world.squad[1].down&&world.squad[1].turn>0)
+  assert.ok(world.squad[1].down&&world.squad[1].turn>11)
  }
  g.squad[1].turn=.02
  step(6)

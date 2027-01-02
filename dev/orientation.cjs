@@ -18,6 +18,8 @@ async function check(){
   await page.addInitScript(require('./returning-player.cjs'))
   await page.goto(url.href)
   await page.waitForSelector('#start:enabled')
+  assert.equal(await page.locator('#intro .hero h1').innerText(),'炎を守り生き残れ')
+  assert.equal(await page.locator('#intro [data-i18n="pitch"],#intro [data-i18n="objective"]').count(),0)
   await page.evaluate(()=>document.fonts.ready.then(()=>true))
   const shot=name=>page.screenshot({path:path.join(__dirname,(wk?'phone':'desk')+'-turn-'+name+'.jpg'),quality:93})
   const sample=ms=>page.evaluate(time=>{

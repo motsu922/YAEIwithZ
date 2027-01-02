@@ -277,8 +277,8 @@ const obstacles = process.argv.includes('--forest') ? forest() : []
 
 // No teleportation, inventory changes, or enemy edits in these end-to-end runs.
 // "escape" circles the outer forest until late, then attempts to relight and defend.
-function run(strategy, seed) {
-  const g = start(obstacles, seed,()=>{},null,land), {p} = g
+function run(strategy, seed, emit) {
+  const g = start(obstacles, seed,emit,null,land), {p} = g
   g.prepare()
   const defend = strategy === 'cook'
   const route = g.items.slice(0, 3)
@@ -332,7 +332,11 @@ function run(strategy, seed) {
 }
 
 assert.equal(run('idle', 502).result, 'lose')
-const survivor = run('cook', 502)
+const arrivals = []
+const survivor = run('cook', 502, e => {
+  if (/^(howler|charger|spitter|guard|hound)Arrive$/.test(e.type)) arrivals.push(e.type)
+})
+assert.equal(arrivals.length, 1)
 assert.equal(survivor.result, 'win')
 assert(survivor.kills > 0 && survivor.meals > 0 && survivor.logs > 0)
 console.log('Survival OK: movement, combat, cover, camping, death, dawn and a complete night.')

@@ -136,15 +136,111 @@ test('solo day two supports every type and resolves attacks without a team roste
  }
 })
 
-test('day-one solo has no elite, teams face one group in W3–4 and two each wave from W5',()=>{
- for(const size of [1,2,3,4]){
+test('the first night telegraphs one solo boss at 116s, and dawn still rescues a player who evades it',()=>{
+ const {g,step,count}=field(1)
+ let warning,arrived
+ for(let frame=1;frame<=DAY*60+1;frame++){
+  g.fire=50
+  step()
+  if(g.omen){
+   assert.ok(!arrived)
+   if(!warning)assert.ok(Math.abs(g.omen.left-OMEN_SECONDS)<dt)
+   warning??=g.omen.elite
+   assert.equal(g.omen.elite,warning)
+   assert.ok(Math.abs(g.t+g.omen.left-116)<1e-6)
+  }
+  g.enemies=g.enemies.filter(e=>e.elite)
+  if(!g.enemies.length)continue
+  assert.equal(g.enemies.length,1)
+  const [enemy]=g.enemies
+  if(!arrived){
+   assert.ok(Math.abs(g.t-116)<=dt)
+   assert.equal(enemy.elite,warning)
+   assert.equal(count(warning+'Arrive'),1)
+   arrived=enemy
+   enemy.stun=DAY // Isolate dawn eligibility from attacks.
+  }
+  assert.equal(enemy,arrived)
+ }
+ assert.ok(arrived?.hp>0)
+ assert.equal(g.kills,0)
+ assert.equal(g.result,'win')
+})
+
+test('all five first-night draws have reduced health and speed, a single hound or a flash for the guard',()=>{
+ const seen=new Set()
+ for(let i=1;i<=64&&seen.size<types.length;i++){
+  const {g,step}=field(1,[],i*71837)
+  g.t=116-OMEN_SECONDS-.025
+  step()
+  assert.equal(g.omen,null)
+  step()
+  const {elite}=g.omen
+  seen.add(elite)
+  for(let frame=0;frame<OMEN_SECONDS*60;frame++){
+   g.enemies=g.enemies.filter(e=>e.elite)
+   step()
+  }
+  assert.equal(g.omen,null)
+  const bosses=g.enemies.filter(e=>e.elite)
+  assert.equal(bosses.length,1)
+  const [boss]=bosses
+  assert.equal(boss.elite,elite)
+  assert.equal(boss.max,Math.round(hp[elite]*.65))
+  assert.equal(boss.pace,solo(2).spawn(elite,0,11).pace*.85)
+  assert.equal(g.p.flashbang,Number(elite==='guard'))
+  assert.equal(g.p.vaccine,0)
+ }
+ assert.deepEqual(seen,new Set(types))
+})
+
+test('successive solo nights draw all five bosses before repeats and never repeat at a set boundary',()=>{
+ let prior=null
+ const nights=[]
+ for(let day=1;day<=11;day++){
+  const g=start([],502,undefined,null,undefined,prior)
+  assert.equal(g.day,day)
+  for(let i=0;i<DAY*60+2&&!g.result;i++){
+   g.fire=54
+   g.tick(dt)
+   const boss=g.enemies.find(e=>e.elite)
+   if(boss)nights.push(boss.elite)
+   g.enemies.length=0
+  }
+  assert.equal(g.result,'win')
+  assert.equal(nights.length,day)
+  if(day>1)assert.notEqual(nights[day-1],nights[day-2])
+  if(day%5===0)assert.deepEqual(new Set(nights.slice(-5)),new Set(types))
+  prior=g
+ }
+})
+
+test('blocked first-night arrivals retry the announced boss at the next opening',()=>{
+ const {g,step}=field(1)
+ g.t=115.9
+ g.rush=1
+ const original=g.solids
+ const ring=Array.from({length:60},(_,i)=>({
+  x:g.p.x+14*Math.sin(i*Math.PI/30),z:g.p.z+14*Math.cos(i*Math.PI/30),r:1
+ }))
+ g.solids=original.concat(ring)
+ step()
+ const expected=g.omen.elite
+ step(10)
+ assert.ok(!g.omen&&!g.enemies.some(e=>e.elite))
+ g.solids=original
+ step(4*60)
+ assert.deepEqual(g.enemies.filter(e=>e.elite).map(e=>e.elite),[expected])
+})
+
+test('teams face one group in W3–4 and two each wave from W5',()=>{
+ for(const size of [2,3,4]){
   const {g,step}=field(size,[],502,false),seen=new Set()
   let encounters=0
-  // Keep solo going beyond dawn and measure the team waves without a crowd cap.
+  // Measure the team waves without a crowd cap.
   for(let frame=1;frame<=20*WAVE_CYCLE*60;frame++){
    g.fire=0
    step()
-   if(size===1)assert.ok(!g.omen)
    if(!g.enemies.length)continue
    const wave=g.waves?.number||1
    const scheduled=wave>=3&&frame%(WAVE_CYCLE*60)===WAVE_CALM*60
@@ -157,8 +253,8 @@ test('day-one solo has no elite, teams face one group in W3–4 and two each wav
    }
    g.enemies.length=0
   }
-  assert.equal(encounters,size===1?0:18)
-  if(size>1)assert.equal(g.result,'')
+  assert.equal(encounters,18)
+  assert.equal(g.result,'')
  }
 })
 
@@ -189,11 +285,11 @@ test('elite health scales with each squad member except for individual pack anim
  }
 })
 
-test('no elite on solo day one, no duplicate species on a surviving team boss',()=>{
- const dayOne=start()
+test('no elite in the tutorial, no duplicate species on a surviving team boss',()=>{
+ const tutorial=start([],502,undefined,null,undefined,null,true)
  for(const type of types){
-  dayOne.spawn(type,0,11)
-  assert.equal(dayOne.enemies.length,0)
+  tutorial.spawn(type,0,11)
+  assert.equal(tutorial.enemies.length,0)
   const {g,count,step}=field()
   const e=g.spawn(type,0,11)
   e.stun=20

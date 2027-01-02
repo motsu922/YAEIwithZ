@@ -2,7 +2,7 @@
 'use strict'
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
-const {start,DAY,dist}=require('../simulation.js')
+const {start,DAY,dist,WAVE_CALM}=require('../simulation.js')
 const dt=1/60
 function fixture({hp=32,rootAt=()=>false}={}) {
   const events=[]
@@ -83,10 +83,11 @@ test('An infected follows successive marks around an L-shaped turn even after ba
 
 test('Scent has limited range. Lighting the lantern extends visual detection',()=>{
   for(const [distance,playerDistance,lantern,expected] of [
-    [5.3,11,false,true], [7.5,11,false,false],
+    [5.3,11,false,true], [7.5,11,false,true], [15.5,11,false,true], [16,11,false,false],
     [3,4,false,false], [3,6,false,true], [3,6,true,false], [3,8,true,true]
   ]) {
     const {g,p}=fixture()
+    p.z=0
     const mark=leaveDrop(g)
     const e=g.spawn('walker',mark.x,mark.z-distance)
     Object.assign(p,{x:e.x+playerDistance,z:e.z})
@@ -94,6 +95,53 @@ test('Scent has limited range. Lighting the lantern extends visual detection',()
     g.tick(dt)
     assert.equal(!!e.tracking,expected,JSON.stringify({distance,playerDistance,lantern}))
     if(expected) assert.equal(e.mark,mark)
+  }
+})
+
+test('Fresh blood beyond footstep range draws a group in solo and co-op, including a guest wound',()=>{
+  for(const team of [false,true]){
+    const g=start()
+    if(team){
+      g.joinSquad([0,1])
+      g.t=WAVE_CALM
+      g.tick(dt)
+      g.enemies=[]
+      Object.assign(g.p,{x:19,z:19})
+    }
+    const p=team?g.squad[1]:g.p
+    Object.assign(p,{x:0,z:-9,hp:20})
+    g.tick(dt,{x:1},{1:{x:1}})
+    frames(g,22)
+    const mark=g.trail[0]
+    assert.ok(mark)
+    const group=[[9,0],[-11,0],[13,5],[-15,6]].map(([x,z])=>g.spawn('walker',mark.x+x,mark.z+z))
+    const outside=g.spawn('walker',mark.x+17,mark.z)
+    g.tick(dt)
+    for(const e of group){
+      assert.equal(e.mark,mark)
+      assert.ok(e.tracking&&e.speed>e.pace*1.59)
+    }
+    assert.ok(!outside.tracking)
+    const before=group.map(e=>dist(e,mark))
+    frames(g,60)
+    assert.ok(group.every((e,i)=>dist(e,mark)<before[i]-1))
+  }
+})
+
+test('The strongest pull is for fresh heavy wounds, and stopping the bleed ends the close-range rush',()=>{
+  for(const [hp,age,expected] of [[90,0,false],[25,0,true],[25,300,false]]){
+    const {g,p}=fixture({hp})
+    const mark=leaveDrop(g)
+    frames(g,age)
+    const e=g.spawn('walker',mark.x+14,mark.z)
+    g.tick(dt)
+    assert.equal(e.tracking,expected)
+    Object.assign(p,{x:e.x,z:e.z+3})
+    g.tick(dt)
+    assert.ok(!e.tracking&&e.speed>=e.pace*1.19)
+    p.bandaged=true
+    g.tick(dt)
+    assert.ok(e.speed<e.pace*1.05)
   }
 })
 

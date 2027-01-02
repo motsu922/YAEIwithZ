@@ -5,6 +5,7 @@ const read=name=>fs.readFileSync(name,'utf8')
 const uri=(name,type)=>'data:'+type+';base64,'+fs.readFileSync(name).toString('base64')
 const assets={}
 for(const jpg of fs.readdirSync('assets').filter(n=>n.endsWith('.jpg')))assets[jpg]=uri('assets/'+jpg,'image/jpeg')
+for(const mp3 of fs.readdirSync('assets').filter(n=>/^boss-[a-z]+\.mp3$/.test(n)))assets[mp3]=uri('assets/'+mp3,'audio/mpeg')
 const css=name=>read(name).replace(/url\((assets\/[^)]+\.ttf)\)/g,(_,name)=>'url('+uri(name,'font/ttf')+')')
 const licenses=['LICENSE','mplusrounded1c-OFL.txt','roundedmplus1c-OFL.txt'].map(f=>read('assets/'+f)).join('\n')
 const out=read('index.html')

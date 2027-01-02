@@ -106,6 +106,17 @@ test('the escort can reach a survivor and spend its vaccine before they turn',()
  assert.equal(bot.vaccine,0)
 })
 
+test('a CPU with a vaccine ignores eliminated teammates even after their mutant vanishes',()=>{
+ const {human,bot,run,g}=setup()
+ Object.assign(human,{hp:0,turn:0,down:1,eliminated:1,x:1,z:5})
+ bot.vaccine=1
+ const attempts=[]
+ g.revive=slot=>attempts.push(slot)
+ run(120)
+ assert.deepEqual(attempts,[])
+ assert.equal(bot.vaccine,1)
+})
+
 test('follow escorts the issuing guest away from the fire, then responds to new commands',()=>{
  const {g,human,bot,run}=setup()
  const guest=g.addMember(2)

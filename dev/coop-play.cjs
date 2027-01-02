@@ -411,7 +411,7 @@ async function main(){
      [row.score.toLocaleString('ja-JP')+' PT',String(completed),String(row.kills)])
    }
   }
-  async function endless(host){
+  async function endless(host,peak=pages.length){
    stage='still night after the solo rescue time'
    const tallies=await host.evaluate(()=>{
     live.fire=40;live.enemies.length=0;live.t=live.waves.origin+181
@@ -485,7 +485,7 @@ async function main(){
    assert.equal(results.filter(r=>r.host).length,1)
    for(const {row} of results){
     assert.deepEqual(row,results[0].row)
-    assert.equal(row.size,pages.length)
+    assert.equal(row.size,peak)
     assert.equal(row.kills,kills)
    }
    for(const p of pages)assert.deepEqual(await p.locator('#squadTallies .squadKills').allTextContents(),tallies.map(String))
@@ -564,7 +564,7 @@ async function main(){
    // bites while other devices are still loading and answering the offer.
    const log=await host.evaluate(()=>{
     const tick=live.tick
-    live.tick=(...args)=>{live.enemies.length=0;return tick(...args)}
+    live.tick=(...args)=>{live.enemies=live.enemies.filter(e=>e.fixture||e.feralLeft!=null);return tick(...args)}
     const item=live.items.find(i=>i.kind==='log')
     Object.assign(live.p,{x:item.x,z:item.z,y:item.y})
     live.fire=26
@@ -629,7 +629,41 @@ async function main(){
    try{
     await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z>z+.4,z)))
    }finally{await guest.keyboard.up('s')}
-   await endless(host)
+   const peak=pages.length
+   if(third){
+    stage='a lethal bite and personal exit do not stop other players'
+    await host.waitForFunction(()=>!live.waves.calm)
+    await host.evaluate(()=>{
+     const m=live.squad[2]
+     Object.assign(m,{x:0,y:0,z:7,a:0,inv:0,vaccine:0})
+     const e=live.spawn('walker',0,7.95)
+     Object.assign(e,{fixture:true,windup:.08,victim:2,a:Math.PI})
+    })
+    await third.waitForSelector('body.squadShot #squadDeadLeave')
+    assert(await third.evaluate(()=>live.squad[2].biterId!=null&&live.p.slot!==2))
+    await third.waitForFunction(()=>getComputedStyle(document.querySelector('#world')).filter.includes('grayscale(1)'))
+    assert(!await guest.evaluate(()=>document.body.classList.contains('squadLoss')))
+    await host.evaluate(()=>{live.enemies=live.enemies.filter(e=>!e.fixture);live.squad[2].turn=.08})
+    await third.waitForSelector('#squadWatch.feral')
+    const id=await host.evaluate(()=>{
+     const z=live.enemies.find(e=>e.feralSlot===2)
+     z.stun=30
+     return z.id
+    })
+    await third.tap('#squadDeadLeave')
+    await third.waitForSelector('#squadExit')
+    assert(await third.isHidden('#squadConfirm p'))
+    await third.tap('#squadExit')
+    await third.waitForSelector('body[data-mode=intro]:not(.squadLoss) #squadOpen')
+    pages.pop()
+    await Promise.all(pages.map(p=>p.waitForFunction(id=>live.squad.length===2&&live.enemies.some(e=>e.id===id&&e.feralSlot==null),id)))
+    const before=await host.evaluate(id=>{
+     live.enemies.find(e=>e.id===id).feralLeft=.16
+     return live.t
+    },id)
+    await Promise.all(pages.map(p=>p.waitForFunction(([id,t])=>!live.result&&live.t>t+.2&&!live.enemies.some(e=>e.id===id),[id,before])))
+   }
+   await endless(host,peak)
    stage='drop-in waves without solo score'
    for(const p of pages){
     assert.equal(await p.innerText('#squadTitle'),'全滅')
@@ -639,7 +673,7 @@ async function main(){
    for(const p of pages.slice().reverse())await p.tap('#squadHome')
    assert(traffic.every(count=>count()>0))
    assert.deepEqual(errors,[])
-   console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(pages.length-1)+', clock, loot, fire, movement, shared wave score and no solo ranking')
+   console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(peak-1)+', personal exit, clock, loot, fire, movement, shared wave score and no solo ranking')
    return
   }
   const host=await open(0)
@@ -1071,6 +1105,8 @@ async function main(){
   await follower.waitForSelector('#squadWatch.down')
   await host.waitForSelector('#squadStrip .down')
   assert.equal(await host.locator('#squadStrip .down .squadAmmo').count(),0)
+  await follower.tap('#squadDeadLeave')
+  await follower.waitForSelector('#squadConfirm')
   await host.tap('#squadRevive')
   await Promise.all(pages.map(p=>p.waitForFunction(id=>{
    const m=live.squad.find(m=>m.slot===id)
@@ -1082,6 +1118,8 @@ async function main(){
    return m.hp===35&&!m.down&&!m.rescue&&live.squad[0].vaccine===0
   },recipient)))
   await follower.waitForSelector('#squadWatch',{state:'hidden'})
+  await follower.waitForSelector('body:not(.squadLoss):not(.squadDead) #fight')
+  assert(!await follower.isVisible('#squadConfirm'))
   stage='friendly fire and conversion'
   await host.evaluate(()=>{
    live.action('swap','pistol')
@@ -1094,7 +1132,12 @@ async function main(){
   stage='spectator'
   await follower.waitForSelector('#squadWatch')
   assert(await follower.isHidden('#fight'))
+  await follower.waitForFunction(()=>getComputedStyle(document.querySelector('#world')).filter.includes('grayscale(1)')&&!document.body.classList.contains('squadShot'))
   await shot(follower,'spectator')
+  await host.evaluate(()=>{live.enemies.find(e=>e.feralSlot!=null).feralLeft=.08})
+  await follower.waitForSelector('#squadWatch.dead')
+  assert(await follower.isVisible('#squadDeadLeave'))
+  assert(await host.isHidden('#squadRevive'))
   await endless(host)
   stage='shared wave score'
   await shot(host,'team-waves')

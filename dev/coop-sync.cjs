@@ -11,7 +11,7 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}={}){
  let now=1000
  function peer(slot){
-  const p={out:[],notices:0,howls:[]},listeners={}
+  const p={out:[],notices:0,howls:[],surges:0},listeners={}
   const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn}}
   p.hide=hidden=>{document.hidden=hidden;listeners.visibilitychange()}
   const ZSquadUI={
@@ -42,6 +42,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}=
   p.engine=controller.init({view:{obstacles:[]},standardize:()=>false,
    emit(e){
     if(e.type==='restock')p.notices++
+    if(e.type==='surge')p.surges++
     if(e.type.startsWith('howler'))p.howls.push(e.type)
    },notify(key){p.notice=key},standby(){},begin(game){p.game=game}})
   return p
@@ -457,6 +458,99 @@ test('guest sees every elite, locked approach, pack and noninfectious down',asyn
     assert.ok(m.down&&!m.turn&&!m.feral)
    }
   }
+ }
+})
+
+test('guest death keeps the attacker and personal identity separate from the spectated survivor',async()=>{
+ const {host,guest,step}=await pair()
+ const g=host.game
+ step(15);combat(g)
+ Object.assign(g.squad[0],{x:-6,z:6,inv:30})
+ Object.assign(g.squad[1],{x:0,z:6,a:0,inv:0,vaccine:0})
+ const e=g.spawn('walker',0,6.95)
+ Object.assign(e,{windup:.04,victim:1,a:Math.PI})
+ step(9)
+ assert.equal(guest.engine.localPlayer(),guest.game.squad[1])
+ assert.equal(host.engine.localPlayer(),g.squad[0])
+ for(const world of [g,guest.game]){
+  assert.equal(world.p.slot,0)
+  assert.equal(world.squad[1].biterId,e.id)
+  assert.ok(world.squad[1].down&&world.squad[1].turn>0)
+ }
+ g.squad[1].turn=.02
+ step(6)
+ for(const world of [g,guest.game]){
+  assert.ok(world.squad[1].eliminated&&world.squad[1].feral)
+  assert.equal(world.enemies.filter(e=>e.feralSlot===1).length,1)
+ }
+ const feral=g.enemies.find(e=>e.feralSlot===1)
+ feral.feralLeft=.05
+ const prev=g.t
+ step(12,{x:1})
+ for(const world of [g,guest.game]){
+  assert.ok(world.squad[1].eliminated&&!world.squad[1].feral)
+  assert.equal(world.enemies.some(e=>e.feralSlot===1),false)
+  assert.equal(world.result,'')
+  assert.ok(world.t>prev)
+  assert.equal(world.p.x,-6)
+ }
+})
+
+test('guest departure leaves the active infected in the host world until expiry',async()=>{
+ const {host,step}=await pair()
+ const g=host.game
+ step(15);combat(g)
+ Object.assign(g.squad[1],{hp:0,down:1,turn:.02})
+ step(6)
+ const feral=g.enemies.find(e=>e.feralSlot===1)
+ assert.ok(feral)
+ host.dropGuest()
+ assert.equal(g.squad.length,1)
+ assert.equal(feral.feralSlot,null)
+ assert.ok(g.enemies.includes(feral))
+ feral.feralLeft=.05
+ step(8,null)
+ assert.ok(!g.enemies.includes(feral))
+ assert.equal(g.result,'')
+})
+
+test('a disconnect after the final snapshot cannot interrupt the local death shot or erase the result',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ for(const m of host.game.squad)Object.assign(m,{hp:0,down:1})
+ step(2)
+ assert.equal(guest.game.result,'lose')
+ guest.disconnect()
+ host.dropGuest()
+ for(const peer of [host,guest]){
+  assert.equal(peer.game.squad.length,2)
+  peer.engine.finish()
+  assert.equal(peer.record.size,2)
+ }
+ assert.deepEqual({...host.record},{...guest.record})
+})
+
+test('the late pack and its sound cue cross the network once per wave, from the host',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game
+ for(const m of g.squad)m.inv=300
+ for(const n of [0,1]){
+  const at=n*ZGame.WAVE_SECONDS+ZGame.SURGE_AT
+  g.t=at-.22
+  step(6)
+  const count=g.enemies.length
+  for(const peer of [host,guest])assert.equal(peer.surges,n)
+  step(12)
+  for(const peer of [host,guest]){
+   assert.equal(peer.game.waves.remaining,10)
+   assert.equal(peer.surges,n+1)
+   assert.ok(peer.game.enemies.length>=count+4)
+   assert.equal(peer.game.enemies.length,g.enemies.length)
+  }
+  step(10)
+  assert.equal(host.surges,n+1)
+  assert.equal(guest.surges,n+1)
  }
 })
 

@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,WAVE_SECONDS,WAVE_CALM,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_CALM,FERAL_SECONDS,maxSquadEnemies,dist}=require('../simulation.js')
 function field(n=2,trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))
  g.joinSquad([0,1,2,3].slice(0,n))
@@ -91,6 +91,7 @@ test('a shot wounds only the first teammate in its path and never awards a kill'
   assert.ok(g.risk(0))
   g.action('attack',0)
   assert.equal(b.hp,0);assert.equal(b.down,1);assert.equal(b.vaccine,1)
+  assert.equal(b.biterId,null)
   assert.equal(a.hp,100);assert.equal(c.hp,100)
   assert.equal(g.kills,0)
   assert.equal(a.kills,0)
@@ -130,18 +131,21 @@ test('a vaccine is spent only on completed rescue, not on a tap, interruption, o
  time(150)
  assert.ok(!b.feral)
 })
-test('a bitten teammate turns once, survives a grenade and can be revived where subdued',()=>{
- const {g,time,team:[a,b]}=field()
+test('a turned teammate survives a grenade but never leaves a revivable body when killed',()=>{
+ const {g,time,team:[a,b],events}=field()
  g.t=WAVE_CALM;time(1);g.enemies.length=0
  const attacker=g.spawn('walker',0,8.4)
  time(60)
  assert.equal(b.hp,0);assert.ok(b.turn>5)
+ assert.equal(b.biterId,attacker.id)
+ assert.equal(b.eliminated,0)
  g.enemies=g.enemies.filter(e=>e!==attacker)
  a.z=3;a.vaccine=1
  time(350)
  const mutant=g.enemies.find(e=>e.feralSlot===1)
  assert.ok(mutant&&mutant.hp>180&&mutant.pace>3)
  assert.equal(b.feral,1)
+ assert.equal(b.eliminated,1)
  const before=dist(a,mutant)
  time(44)
  assert.ok(dist(a,mutant)<before)
@@ -156,10 +160,112 @@ test('a bitten teammate turns once, survives a grenade and can be revived where 
  a.z=b.z-1.65
  g.enemies=[]
  time(28)
+ assert.equal(g.revive(1),false)
+ time(180)
+ assert.equal(b.hp,0);assert.equal(b.eliminated,1);assert.equal(a.vaccine,1)
+ assert.equal(g.kills,1)
+ assert.equal(events.filter(e=>e.type==='contained'&&e.victim===1).length,1)
+})
+test('a successful pre-turn vaccine clears the bite camera target and cancels conversion',()=>{
+ const {g,time,team:[a,b]}=field()
+ g.t=WAVE_CALM;time(1);g.enemies.length=0
+ const attacker=g.spawn('walker',0,8.4)
+ time(60)
+ assert.equal(b.biterId,attacker.id)
+ g.enemies=[]
+ a.vaccine=1
  assert.ok(g.revive(1))
  time(180)
- assert.equal(b.hp,35);assert.equal(a.vaccine,0)
+ assert.equal(b.hp,35)
+ assert.equal(b.biterId,null)
+ time(200)
+ assert.ok(!b.eliminated&&!b.feral&&!b.turn)
 })
+test('a mutant lasts fifteen combat seconds, then vanishes with no drops, credit or blocking body',()=>{
+ const {g,time,team:[a,b],events}=field()
+ g.t=29;a.inv=60
+ Object.assign(b,{hp:0,down:1,turn:.01})
+ a.vaccine=1
+ time(1)
+ const e=g.enemies.find(m=>m.feralSlot===b.slot)
+ e.stun=50
+ const before=g.items.slice()
+ time(59)
+ const atBoundary=e.feralLeft
+ assert.ok(g.waves.calm)
+ time(209)
+ assert.equal(e.feralLeft,atBoundary)
+ time(FERAL_SECONDS*60-59)
+ assert.ok(g.enemies.includes(e))
+ time(1)
+ assert.ok(!g.enemies.includes(e))
+ assert.equal(b.eliminated,1)
+ assert.equal(b.feral,0)
+ assert.equal(g.revive(1),false)
+ assert.equal(g.kills,0)
+ assert.deepEqual(g.items,before)
+ assert.equal(events.filter(e=>e.type==='contained'&&e.victim===1).length,1)
+ // Isolate placement from other live attackers still in the clearing.
+ g.enemies.length=0
+ Object.assign(b,{x:a.x,z:a.z+1.06})
+ g.action('barricade')
+ assert.equal(g.holding?.key,'barricade')
+})
+test('a transformed guest leaving preserves the threat without linking it to a replacement player',()=>{
+ const {g,time,team:[a,b],events}=field()
+ g.t=WAVE_CALM
+ Object.assign(b,{hp:0,down:1,turn:.01})
+ time(1)
+ const e=g.enemies.find(m=>m.feralSlot===1)
+ g.detachFeral(1)
+ g.squad=[a]
+ const fresh=g.addMember(1)
+ a.inv=fresh.inv=60
+ assert.equal(e.feralSlot,null)
+ assert.equal(fresh.eliminated,0)
+ assert.equal(fresh.biterId,null)
+ e.stun=50
+ time(FERAL_SECONDS*60-1)
+ assert.ok(g.enemies.includes(e))
+ time(1)
+ assert.ok(!g.enemies.includes(e))
+ assert.equal(g.kills,0)
+ assert.ok(fresh.hp>0&&!fresh.down)
+ assert.ok(!events.some(e=>e.type==='contained'))
+})
+test('seat churn cannot overflow snapshots, duplicate a slot marker or inflate future attacks',()=>{
+ const {g,time,team:[a,b]}=field()
+ g.t=WAVE_CALM;time(1);g.enemies=[]
+ for(let i=0;i<maxSquadEnemies-4;i++)g.spawn('walker',i%10-5,-6-Math.floor(i/10)).stun=30
+ for(let i=0;i<5;i++){
+  const player=i?g.addMember(1):b
+  Object.assign(player,{hp:0,down:1,turn:.01})
+  time(1)
+  assert.ok(g.enemies.length<=maxSquadEnemies)
+  assert.equal(g.enemies.filter(e=>e.feralSlot===1).length,1)
+  assert.ok(player.eliminated)
+  if(i<4)g.squad=[a]
+ }
+ assert.equal(g.enemies.filter(e=>e.feralLeft>0).length,5)
+ g.enemies=[]
+ g.t=WAVE_SECONDS+WAVE_CALM
+ time(1)
+ assert.equal(g.enemies.length,1)
+ assert.equal(g.spawn('howler',-6,-7).max,320)
+})
+test('finishing a late revive is cancelled if the victim turns mid-treatment',()=>{
+ const {g,time,team:[a,b]}=field()
+ g.t=WAVE_CALM
+ Object.assign(b,{hp:0,down:1,turn:1})
+ a.vaccine=1
+ assert.ok(g.revive(1))
+ time(60)
+ assert.equal(b.eliminated,1)
+ assert.equal(b.rescue,0)
+ assert.equal(a.reviving,null)
+ assert.equal(a.vaccine,1)
+})
+
 test('day two drop-ins start fresh without copying the host’s weapons or supplies',()=>{
  const prior=start()
  prior.result='win'

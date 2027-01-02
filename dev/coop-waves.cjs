@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,WAVE_SECONDS,WAVE_CALM,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
 const dt=1/60
 
 function field(size,seed=502){
@@ -30,15 +30,21 @@ test('solo keeps 42 arrivals and all first-night scripted rushes',()=>{
  }
 })
 
-test('first three team waves have 3, 4 and 5 attacks with one arrival per member',()=>{
+test('the opening scouts give way to a double assault plus reinforcements in the last ten seconds',()=>{
  for(const size of [2,3,4]){
   const waves=night(size,3*WAVE_SECONDS)
   for(let i=0;i<3;i++){
    const start=i*WAVE_SECONDS*60
    const groups=waves.filter(w=>w.frame>start&&w.frame<start+WAVE_SECONDS*60)
-   assert.equal(groups.length,3+i)
-   assert.equal(groups[0].frame,start+WAVE_CALM*60)
-   for(const group of groups)assert.equal(group.kinds.length,size)
+   const early=groups.filter(w=>w.frame<start+SURGE_AT*60)
+   const late=groups.slice(early.length)
+   assert.deepEqual(early.map(w=>w.frame-start),[WAVE_CALM*60,13*60])
+   assert.equal(late[0].frame,start+20*60)
+   assert.equal(late[0].kinds.length,2*size)
+   assert.equal(late.length,3+i)
+   if(!i)assert.deepEqual(late.map(w=>w.frame),[1200,1290,1440])
+   for(const group of [...early,...late.slice(1)])assert.equal(group.kinds.length,size)
+   assert.equal(groups.reduce((sum,w)=>sum+w.kinds.length,0),(6+i)*size)
   }
  }
 })
@@ -49,7 +55,10 @@ test('team waves continue past three and six minutes with increasing frequency',
  const opening=minute(0),middle=minute(DAY),late=minute(2*DAY)
  assert.ok(middle.length>opening.length,`wave counts: ${opening.length} then ${middle.length}`)
  assert.ok(late.length>middle.length,`wave counts: ${middle.length} then ${late.length}`)
- for(const wave of [...middle,...late])assert.equal(wave.kinds.length,wave.pack?3:2)
+ for(const wave of [...middle,...late]){
+  if(wave.frame%(WAVE_SECONDS*60)===SURGE_AT*60)assert.ok(wave.kinds.length>=4)
+  else assert.equal(wave.kinds.length,wave.pack?3:2)
+ }
 })
 
 test('late joins and disconnects resize the next wave, while a downed teammate still counts',()=>{
@@ -66,7 +75,7 @@ test('late joins and disconnects resize the next wave, while a downed teammate s
  wave(19,2)
  g.addMember(3)
  Object.assign(g.squad[1],{hp:0,down:1,turn:5})
- wave(29,3)
+ wave(29,6) // 20s after joining, each seat attracts two infected.
  g.squad=g.squad.filter(m=>m.slot!==1)
  wave(38,2)
  g.squad=g.squad.filter(m=>m.slot===0)

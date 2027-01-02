@@ -1,7 +1,7 @@
 // node --test dev/standby.cjs
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,WAVE_SECONDS,WAVE_CALM,dist}=require('../simulation.js')
+const {start,WAVE_SECONDS,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
 const dt=1/60
 function field(events=[]){
  const g=start([],502,e=>events.push(e))
@@ -136,6 +136,46 @@ test('new waves interrupt old bites and elite attacks and replenish depleted sit
  assert.equal(events.filter(e=>e.type==='roar').length,1)
 })
 
+test('the surge cue starts on the exact 20s tick, even when the crowded field cannot spawn more',()=>{
+ const events=[],g=field(events)
+ g.t=SURGE_AT-2*dt
+ const e=g.spawn('walker',0,15)
+ for(let i=1;i<60;i++)g.spawn('walker',i%10-5,-12-Math.floor(i/10)).stun=30
+ g.tick(dt)
+ const speed=e.speed
+ assert.equal(events.filter(e=>e.type==='surge').length,0)
+ assert.ok(!e.sweep)
+ g.tick(dt)
+ assert.equal(events.filter(e=>e.type==='surge').length,1)
+ assert.ok(e.speed>speed*1.2)
+ assert.deepEqual([e.sweep.x,e.sweep.z],[g.p.x,g.p.z])
+ assert.equal(g.enemies.length,60)
+ const point=e.sweep.x
+ g.p.x+=3
+ step(g,12)
+ assert.equal(e.sweep.x,point,'the surge targets a fixed location, not a live tracker')
+ assert.equal(events.filter(e=>e.type==='surge').length,1)
+})
+
+test('the first surge sends separate approaches while keeping eight metres from every human and CPU',()=>{
+ for(let seed=1;seed<=12;seed++){
+  const g=start([],seed)
+  g.joinSquad([0,1,2,3])
+  g.startWaves()
+  for(const [i,m] of g.squad.entries())Object.assign(m,{x:i*.1,z:4,cpu:i!==0})
+  const directions=new Set()
+  g.enemies.push=function(e){
+   for(const m of g.squad)assert.ok(dist(e,m)>=8)
+   directions.add(Math.floor(Math.atan2(e.x,e.z-4)*2/Math.PI))
+   return Array.prototype.push.call(this,e)
+  }
+  g.t=SURGE_AT-dt
+  g.tick(dt)
+  assert.equal(g.enemies.length,8)
+  assert.ok(directions.size>=3,'multiple attack sectors even at a crowded camp')
+ }
+})
+
 test('training continues beyond 600s, accelerating each wave and recycling the boss pool',()=>{
  const events=[],g=field(events)
  let lastPressure=-1
@@ -143,7 +183,7 @@ test('training continues beyond 600s, accelerating each wave and recycling the b
  for(let wave=1;wave<=31;wave++){
   events.length=0
   const special=new Set()
-  let groups=0
+  let groups=0,total=0,late=0
   for(let frame=1;frame<=1800;frame++){
    g.fire=40
    g.tick(dt)
@@ -151,6 +191,8 @@ test('training continues beyond 600s, accelerating each wave and recycling the b
    if(!g.enemies.length)continue
    if(!groups)assert.equal(frame,210)
    groups++
+   total+=g.enemies.length
+   if(frame>=SURGE_AT*60)late+=g.enemies.length
    for(const e of g.enemies){
     if(e.elite)special.add(e.elite)
     if(wave===1)assert.equal(e.kind,'walker')
@@ -159,6 +201,8 @@ test('training continues beyond 600s, accelerating each wave and recycling the b
    // Isolate the spawn schedule from AI combat and the crowd cap.
    g.enemies.length=0
   }
+  assert.equal(events.filter(e=>e.type==='surge').length,1)
+  assert.ok(late>=total*.6,'most of every wave arrives during the last ten seconds')
   assert.equal(special.size,wave%5===0?1:0)
   bosses.push(...special)
   bursts.push(groups)

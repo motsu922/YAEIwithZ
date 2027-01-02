@@ -21,19 +21,20 @@ function mock(){
  function expect(test,why){if(!test){data.errors.push(why);throw Error(why)}}
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status})
  for(let n=1;n<=25;n++){
-  const name=root+'/zTeamScores/'+String(n).padStart(32,'0')
-  data.docs[name]={name,fields:{seconds:{integerValue:180},cleared:{integerValue:1},kills:{integerValue:0},size:{integerValue:2},score:{integerValue:4300}}}
+  const name=root+'/zTeamWaveScores/'+String(n).padStart(32,'0')
+  data.docs[name]={name,fields:{waves:{integerValue:8},kills:{integerValue:3},size:{integerValue:2},score:{integerValue:4300}}}
  }
  window.fetch=async(url,options)=>{
   expect(url.startsWith(api),'unexpected endpoint')
   const query=url.slice(api.length),request=options.body&&JSON.parse(options.body)
   if(query===':runQuery'){
    const q=request.structuredQuery,collection=q.from[0].collectionId
-   expect(['zTeamScores','zCpuScores'].includes(collection)&&q.orderBy[0].field.fieldPath==='score'&&q.limit===25,'invalid team query')
+   expect(['zTeamScores','zCpuScores','zTeamWaveScores','zCpuWaveScores','zWaveScores'].includes(collection)&&q.orderBy[0].field.fieldPath==='score'&&
+    q.orderBy[0].direction==='DESCENDING'&&q.limit===25,'invalid team query')
    return reply(Object.values(data.docs).filter(d=>d.name.startsWith(root+'/'+collection+'/')).sort((a,b)=>b.fields.score.integerValue-a.fields.score.integerValue)
     .slice(0,25).map(document=>({document})))
   }
-  if(/^\/z(Team|Cpu)(Scores|Owners)\//.test(query)){
+  if(/^\/z(Team|Cpu|TeamWave|CpuWave|Wave)(Scores|Owners)\//.test(query)){
    const found=data.docs[root+query]
    return reply(found||{},found?200:404)
   }
@@ -41,7 +42,7 @@ function mock(){
   if(data.offline)return reply({},503)
   const [a,b]=request.writes
   const target=a.delete||b?.update.name||a.update.name
-  const kind=target.startsWith(root+'/zCpuScores/')?'Cpu':'Team'
+  const kind=['Team','Cpu','TeamWave','CpuWave','Wave'].find(k=>target.startsWith(root+'/z'+k+'Scores/'))
   expect(target.startsWith(root+'/z'+kind+'Scores/'),'public score path')
   const owner=root+'/z'+kind+'Owners/'+target.slice(-32)
   if(a.delete){
@@ -55,8 +56,11 @@ function mock(){
    const fields=b.update.fields
    expect(a.update.name===owner&&a.update.fields.uid.stringValue===session.uid,'private owner')
    expect(!a.currentDocument.exists&&!b.currentDocument.exists&&!data.docs[b.update.name],'one new score')
-   const cpu=kind==='Cpu'
-   expect(Object.keys(fields).sort().join()===(cpu?'cleared,cpu,kills,score,seconds,size':'cleared,kills,score,seconds,size'),'anonymous public data')
+   const cpu=kind.startsWith('Cpu')
+   const fieldList=kind.endsWith('Wave')?['kills','score','waves']:['cleared','kills','score','seconds']
+   if(kind!=='Wave')fieldList.push('size')
+   if(cpu)fieldList.push('cpu')
+   expect(Object.keys(fields).sort().join()===fieldList.sort().join(),'anonymous public data')
    if(cpu)expect(fields.size.integerValue==='4'&&['1','2','3'].includes(fields.cpu.integerValue),'CPU count')
    expect(b.updateTransforms[0].fieldPath==='at'&&b.updateTransforms[0].setToServerValue==='REQUEST_TIME','timestamp')
    data.docs[a.update.name]=a.update;data.docs[b.update.name]=b.update;data.creates++
@@ -92,14 +96,21 @@ async function main(){
    assert(await page.innerText('#teamList'))
    assert(await page.isHidden('#teamEditor'))
    assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
+   await page.click('#teamWaveTab')
+   await page.waitForSelector('#teamRefresh:enabled')
+   assert.equal(await page.getAttribute('#teamWaveTab','aria-pressed'),'true')
+   assert.equal(await page.locator('.teamRow').count(),0)
+   assert.match(await page.innerText('#teamDetail'),/500/)
+   if(code==='ja')assert.equal(await page.innerText('#teamTitle'),'co-opランキング')
+   assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
    await page.click('#teamClose')
    await page.click('#ranking header button')
   }
   const show=async(id,host,score=1200,cpu=0)=>{
    await page.evaluate(([id,host,score,cpu])=>{
-    const run={id,score,kills:2,seconds:(score-200)/10,cleared:0,size:4}
+    const run={id,score,waves:Math.floor(score/500),kills:score%500/100,size:4}
     if(cpu)run.cpu=cpu
-    ZSquadUI.finish(false,run.kills,run.seconds)
+    ZSquadUI.finish(false,run.kills,run.waves)
     ZTeamRank.finish(run,host)
     ZTeamRank.finish(run,host)
    },[id,host,score,cpu])
@@ -118,6 +129,7 @@ async function main(){
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.evaluate(()=>service.creates),1)
   assert.equal(await page.locator('.teamRow.mine span:first-child').innerText(),'25+')
+  assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'2')
   await page.fill('#teamName','<svg>')
   assert(await page.isDisabled('#teamSave'))
   await page.fill('#teamName','紅葉 7')
@@ -126,7 +138,7 @@ async function main(){
   assert.match(await page.innerText('.teamRow.mine'),/紅葉 7/)
   await close()
   await page.evaluate(()=>{service.offline=true})
-  await show(second,true,240)
+  await show(second,true,200)
   await page.waitForFunction(()=>service.auth>=3)
   await page.click('#squadRanking')
   await page.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('接続'))
@@ -154,7 +166,7 @@ async function main(){
   const before=await page.evaluate(()=>service.auth)
   await page.evaluate(()=>{
    for(const [size,cpu] of [[4,0],[4,4],[4,1.5],[3,2],[4,'1']]){
-    ZTeamRank.finish({id:'d'.repeat(32),score:10,kills:0,seconds:1,cleared:0,size,cpu},true)
+    ZTeamRank.finish({id:'d'.repeat(32),score:100,kills:1,waves:0,size,cpu},true)
    }
   })
   await show(second,false,1900,2)
@@ -174,11 +186,12 @@ async function main(){
   await page.waitForSelector('#teamName:enabled')
   await page.evaluate(()=>{service.offline=false;dispatchEvent(new Event('online'))})
   await page.waitForFunction(()=>service.creates===3)
-  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'240')
+  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
   await page.click('#teamCpuTab')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.innerText('.teamRow.mine span:last-child'),'1,900')
   assert.equal(await page.innerText('.teamRow.mine span:nth-child(3)'),'2+2')
+  assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'3')
   await page.fill('#teamName','雲海')
   await page.click('#teamSave')
   await page.waitForSelector('#teamName:enabled')
@@ -189,7 +202,7 @@ async function main(){
   assert.equal(await page.locator('#teamPick option').count(),1)
   await close()
   for(const [id,n] of [[first,3],['c'.repeat(32),1]]){
-   await show(id,true,2000+n*10,n)
+   await show(id,true,2000+n*100,n)
    await page.click('#squadRanking')
    await page.waitForSelector('#teamName:enabled')
    assert.equal(await page.getAttribute('#teamCpuTab','aria-pressed'),'true')
@@ -215,11 +228,106 @@ async function main(){
   await page.click('#teamHumanTab')
   await page.waitForSelector('#teamName:enabled')
   assert.equal(await page.inputValue('#teamPick'),second)
-  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'240')
+  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
   assert.deepEqual(await page.evaluate(id=>[service.creates,service.edits,service.removed,service.errors,
-   localStorage.getItem('yaeiwithz.v1.cpu.'+id),JSON.parse(localStorage.getItem('yaeiwithz.v1.team.'+id)).pending],second),[5,3,2,[],null,false])
+   localStorage.getItem('yaeiwithz.v1.cpuwave.'+id),JSON.parse(localStorage.getItem('yaeiwithz.v1.teamwave.'+id)).pending],second),[5,3,2,[],null,false])
+  await page.click('#teamClose')
+  await page.click('#ranking header button')
+  // An interrupted waiting run can be committed silently before actual co-op starts.
+  // A partial WAVE grants no completion bonus. Use duplicate IDs across all three boards.
+  await page.evaluate(([first,second])=>{
+   const valid={id:first,waves:0,kills:7,score:700}
+   for(const fields of [
+    {score:701},{waves:1.5,score:1450},{waves:-1,score:200},{kills:-1,score:-100},
+    {kills:481,score:48100},{waves:2,kills:1441,score:145100},
+    {kills:'7'},{size:4},{cleared:1},{seconds:30},{cpu:3},{id:'bad'}
+   ])ZTeamRank.recordWave({...valid,...fields})
+   ZTeamRank.finish({...valid,id:second},true)
+   ZTeamRank.recordWave(valid)
+   ZTeamRank.recordWave(valid)
+  },[first,second])
+  await page.waitForFunction(()=>service.creates===6)
+  assert(await page.isHidden('#squadRanking'))
+  assert(await page.isHidden('#teamRanking'))
+  await page.evaluate(id=>{
+   service.offline=true
+   ZTeamRank.recordWave({id,waves:12,kills:67,score:12700})
+   ZTeamRank.openWaves()
+  },second)
+  await page.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('接続'))
+  assert.equal(await page.getAttribute('#teamWaveTab','aria-pressed'),'true')
+  await page.click('#teamHumanTab')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
+  await page.evaluate(()=>{service.offline=false;dispatchEvent(new Event('online'))})
+  await page.waitForFunction(()=>service.creates===7)
+  await page.click('#teamWaveTab')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.locator('#teamPick option').count(),2)
+  assert.equal(await page.inputValue('#teamPick'),second)
+  assert.deepEqual(await page.locator('.teamRow.mine span').allTextContents(),['1','Z-BBBBBB','12','67','12,700'])
+  assert.deepEqual(await page.locator('.teamRow:last-child span').allTextContents(),['2','Z-AAAAAA','0','7','700'])
+  assert(await page.evaluate(()=>document.querySelector('#teamRanking').scrollWidth<=document.querySelector('#teamRanking').clientWidth+1))
+  await page.fill('#teamName','焚き火')
+  await page.click('#teamSave')
+  await page.waitForSelector('#teamName:enabled')
+  assert.match(await page.innerText('.teamRow.mine'),/焚き火/)
+  await page.click('#teamRemove')
+  await page.click('#teamRemove')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.inputValue('#teamPick'),first)
+  await page.click('#teamCpuTab')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.locator('#teamPick option').count(),2)
+  assert.deepEqual(await page.evaluate(id=>[service.creates,service.edits,service.removed,service.errors,
+   localStorage.getItem('yaeiwithz.v1.wave.'+id),JSON.parse(localStorage.getItem('yaeiwithz.v1.teamwave.'+id)).pending],second),[7,4,3,[],null,false])
+  await page.click('#teamClose')
+  // Reopen with the old local keys, including one pending rescue. Keep
+  // the exact same IDs as the new records to exercise cross-board isolation.
+  const archived=await page.evaluate(([a,b])=>{
+   const old={seconds:600,kills:6,cleared:1,score:9100,size:4,isHost:true,time:1}
+   localStorage.setItem('yaeiwithz.v1.cpu.'+a,JSON.stringify({...old,id:a,pending:true,cpu:2}))
+   localStorage.setItem('yaeiwithz.v1.team.'+b,JSON.stringify({...old,id:b,pending:false}))
+   return service.docs
+  },[first,second])
+  await page.reload()
+  await page.evaluate(mock)
+  await page.waitForFunction(()=>service.creates===1)
+  await page.evaluate(([docs,b])=>{
+   Object.assign(service.docs,docs)
+   const name='projects/yaei-wild-camp-922/databases/(default)/documents/zTeamScores/'+b
+   service.docs[name]={name,fields:{seconds:{integerValue:600},cleared:{integerValue:1},kills:{integerValue:6},size:{integerValue:4},score:{integerValue:9100}}}
+   document.querySelector('#ranking').showModal()
+  },[archived,second])
+  await page.click('#teamOpen')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.inputValue('#teamSeason'),'waves')
+  assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'0')
+  await page.selectOption('#teamSeason','legacy')
+  await page.waitForSelector('#teamName:enabled')
+  assert(await page.isHidden('#teamWaveTab'))
+  assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'10:00')
+  await page.fill('#teamName','昔の記録')
+  await page.click('#teamSave')
+  await page.waitForSelector('#teamName:enabled')
+  assert.match(await page.innerText('.teamRow.mine'),/昔の記録/)
+  await page.click('#teamCpuTab')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.innerText('.teamRow.mine span:nth-child(5)'),'10:00')
+  await page.click('#teamRemove')
+  await page.click('#teamRemove')
+  await page.waitForSelector('#teamRefresh:enabled')
+  assert.equal(await page.locator('.teamRow').count(),0)
+  await page.selectOption('#teamSeason','waves')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.locator('.teamRow:not(.teamColumns)').count(),2)
+  await page.click('#teamHumanTab')
+  await page.waitForSelector('#teamName:enabled')
+  assert.equal(await page.inputValue('#teamName'),'')
+  assert.equal(await page.innerText('.teamRow.mine span:last-child'),'200')
+  assert.deepEqual(await page.evaluate(()=>[service.creates,service.edits,service.removed,service.errors]),[1,1,1,[]])
   assert.deepEqual(errors,[])
-  console.log(wk?'WebKit':'Edge','OK: seven languages, one host post, read-only guests, 25+, team and CPU isolation, 1+3/2+2/3+1, offline retry, names per match, removal, solo scores untouched')
+  console.log(wk?'WebKit':'Edge','OK: seven languages, one host post, read-only guests, 25+, team/CPU/training WAVE isolation and legacy rescue owner edits, 1+3/2+2/3+1, offline retry, completed waves, names, removal, solo scores untouched')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

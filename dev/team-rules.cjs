@@ -77,7 +77,124 @@ async function cpuRules(){
  }
  console.log('OK: independent CPU board, 1-3 bots, composition locked, 600s rescue, ownership and deletion')
 }
+async function waveRules(){
+ const id=random(),path='/zWaveScores/'+id,privatePath='/zWaveOwners/'+id
+ const pair=put(privatePath,{uid:str(host)})
+ const round=(waves,kills)=>({waves:int(waves),kills:int(kills),score:int(waves*500+kills*100)})
+ const publish=(fields={})=>({...put(path,{...round(12,67),...fields}),
+  updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]})
+ const name=nick=>{
+  const change=rename(id,nick)
+  change.update.name=root+path
+  return change
+ }
+ assert(!await commit(null,pair,publish()))
+ assert(!await commit(host,put(privatePath,{uid:str(guest)}),publish()))
+ assert(!await commit(host,pair))
+ assert(!await commit(host,publish()))
+ assert(!await commit(host,own(id),publish()))
+ assert(!await commit(host,pair,result(id)))
+ const noStamp=publish()
+ delete noStamp.updateTransforms
+ assert(!await commit(host,pair,noStamp))
+ for(const change of [
+  {score:int(12701)},{waves:undefined},{kills:undefined},{score:undefined},round(-1,7),round(2,-1),
+  {waves:{doubleValue:1.5},score:int(7450)},{kills:{doubleValue:6.5},score:int(6650)},
+  {score:{doubleValue:12700.5}},round(0,481),round(2,1441),round(20000000000000,0),
+  {uid:str(host)},{nickname:str('<bad>')},{room:str(random())},{size:int(4)},{cpu:int(3)},
+  {seconds:int(10)},{cleared:int(1)}
+ ])assert(!await commit(host,pair,publish(change)),JSON.stringify(change))
+ for(const [waves,kills] of [[0,0],[0,480],[2,1440],[100000,123456]]){
+  assert(await commit(host,pair,publish(round(waves,kills))))
+  assert(await commit(host,del(path),del(privatePath)))
+ }
+ assert(await commit(host,pair,publish()))
+ assert.equal((await read(privatePath,host)).status,200)
+ for(const uid of [null,guest])assert.equal((await read(privatePath,uid)).status,403)
+ assert.equal((await read('/zWaveOwners?pageSize=1',host)).status,403)
+ assert.equal((await read('/zWaveScores?pageSize=26')).status,403)
+ assert.equal((await read('/zWaveScores?pageSize=25')).status,200)
+ const posted=await (await read(path)).json()
+ assert.deepEqual(Object.keys(posted.fields).sort(),['at','kills','score','waves'])
+ assert.equal(posted.fields.waves.integerValue,'12')
+ assert.equal(posted.fields.score.integerValue,'12700')
+ assert(!JSON.stringify(posted).includes(host))
+ assert(!await commit(guest,name('Other')))
+ assert(!await commit(host,name('<bad>')))
+ assert(await commit(host,name('焚き火')))
+ assert.equal((await (await read(path)).json()).fields.nickname.stringValue,'焚き火')
+ const changed=name('A')
+ changed.updateMask.fieldPaths.push('score','waves')
+ Object.assign(changed.update.fields,{score:int(13200),waves:int(13)})
+ assert(!await commit(host,changed))
+ assert(await commit(host,name('')))
+ assert(!await commit(guest,del(path),del(privatePath)))
+ assert(!await commit(host,del(path)))
+ assert(!await commit(host,del(privatePath)))
+ // The same id on a different board must never grant name or removal rights.
+ assert(await commit(guest,own(id,guest),result(id)))
+ assert(!await commit(guest,name('Other')))
+ assert(!await commit(host,rename(id,'Other')))
+ assert(await commit(host,del(path),del(privatePath)))
+ assert.equal((await read(path)).status,404)
+ assert.equal((await read(score(id))).status,200)
+ assert(await commit(guest,del(score(id)),del(owner(id))))
+ console.log('OK: WAVE scores, completed + partial wave bounds, anonymous ownership, name editing and independent removal')
+}
+async function coOpWaveRules(){
+ const id=random()
+ for(const kind of ['Team','Cpu']){
+  const mixed=kind==='Cpu',other=mixed?'Team':'Cpu'
+  const pub='/z'+kind+'WaveScores',owners='/z'+kind+'WaveOwners'
+  const path=pub+'/'+id,privatePath=owners+'/'+id
+  const pair=put(privatePath,{uid:str(host)})
+  const publish=(changes={})=>({
+   ...put(path,{score:int(12700),waves:int(12),kills:int(67),size:int(4),...(mixed?{cpu:int(2)}:{}),...changes}),
+   updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]
+  })
+  assert(!await commit(null,pair,publish()))
+  assert(!await commit(host,pair))
+  assert(!await commit(host,publish()))
+  assert(!await commit(host,put(privatePath,{uid:str(guest)}),publish()))
+  for(const branch of [other+'Wave','Wave',kind]){
+   assert(!await commit(host,put('/z'+branch+'Owners/'+id,{uid:str(host)}),publish()))
+  }
+  for(const change of [
+   {waves:undefined},{size:undefined},{size:int(1)},{size:int(5)},{size:{doubleValue:3.5}},
+   {score:int(12701)},{seconds:int(60)},{cleared:int(1)},{uid:str(host)},{nickname:str('bad!')},
+   {waves:int(0),kills:int(481),score:int(48100)},
+   ...(mixed?[{size:int(3)},{cpu:undefined},{cpu:int(0)},{cpu:int(4)},{cpu:{doubleValue:1.5}}]:[{cpu:int(1)}])
+  ])assert(!await commit(host,pair,publish(change)),JSON.stringify(change))
+  for(const i of [1,2,3]){
+   assert(await commit(host,pair,publish(mixed?{cpu:int(i)}:{size:int(i+1)})))
+   const {fields}=await (await read(path)).json()
+   assert.equal(fields.waves.integerValue,'12')
+   assert.equal(fields.score.integerValue,'12700')
+   assert.equal(fields.size.integerValue,mixed?'4':String(i+1))
+   if(mixed)assert.equal(fields.cpu.integerValue,String(i))
+   else assert(!fields.cpu)
+   assert(!fields.seconds&&!fields.cleared&&!fields.uid)
+   const edit=rename(id,'チーム7')
+   edit.update.name=root+path
+   assert(!await commit(guest,edit))
+   assert(await commit(host,edit))
+   edit.updateMask.fieldPaths.push('size')
+   edit.update.fields.size=int(mixed?2:i===1?3:2)
+   assert(!await commit(host,edit))
+   assert(!await commit(guest,del(path),del(privatePath)))
+   assert(!await commit(host,del(path)))
+   assert(!await commit(host,del(privatePath)))
+   assert(await commit(host,del(path),del(privatePath)))
+  }
+  assert.equal((await read(owners+'?pageSize=1',host)).status,403)
+  assert.equal((await read(pub+'?pageSize=26')).status,403)
+  assert.equal((await read(pub+'?pageSize=25')).status,200)
+ }
+ console.log('OK: separate co-op WAVE leaderboards, 2-4 humans, 1-3 CPU allies, immutable stats and paired private owners')
+}
 async function rules(){
+ await coOpWaveRules()
+ await waveRules()
  await cpuRules()
  const id=random()
  assert(!await commit(null,own(id),result(id)))

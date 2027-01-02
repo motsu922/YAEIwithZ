@@ -8,7 +8,7 @@ const source=readFileSync(require.resolve('../coop.js'),'utf8')+'\n;ZSquad'
 
 // Real squad controllers and simulation, with a controllable ordered channel.
 // Serialize at send time just as the data channel does.
-async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
+async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false}={}){
  let now=1000
  function peer(slot){
   const p={out:[],notices:0,howls:[]},listeners={}
@@ -17,11 +17,14 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
   const ZSquadUI={
    init(api){p.api=api},lobby(){},play(){p.playing=true},
    hud(players,me,sync,seconds){p.self=players.find(m=>m.slot===me);p.sync=sync;p.seconds=seconds},
-   finish(win,kills,seconds){p.result={win,kills,seconds}},
+   finish(win,kills,waves){p.result={win,kills,waves}},
+   training(n){p.training=n},trainingRoster(n){p.training=n},
+   returnToRoom(row){p.summary=row},waveResult(row){p.summary=row},
    error(why){assert.fail('Seat '+slot+' failed: '+why)}
   }
-  const ZTeamRank={init(){},finish(record,submit){p.record=record;p.submit=submit}}
-  const ZCoopNet={async open({onMessage,onPeers}){
+  const ZTeamRank={init(){},recordWave(row){(p.practice??=[]).push({...row})},finish(record,submit){p.record=record;p.submit=submit}}
+  const ZCoopNet={async open({onMessage,onPeers,onClose}){
+   p.disconnect=()=>onClose('network')
    p.join=()=>onPeers([0,1])
    p.dropGuest=()=>onPeers([0])
    p.receive=data=>onMessage(1-slot,data)
@@ -40,7 +43,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
    emit(e){
     if(e.type==='restock')p.notices++
     if(e.type.startsWith('howler'))p.howls.push(e.type)
-   },notify(){},begin(game){p.game=game}})
+   },notify(key){p.notice=key},standby(){},begin(game){p.game=game}})
   return p
  }
  const host=peer(0),guest=peer(1)
@@ -63,6 +66,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
  await host.api.connect({mode:publicMatch?'public':'private'})
  await guest.api.connect({mode:'join',code:'a'.repeat(32)})
  host.join();guest.join()
+ if(train)return {host,guest,step}
  if(cpu){
   guest.api.cpu();assert.equal(guest.playing,undefined)
   host.api.cpu()
@@ -74,6 +78,62 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false}={}){
  assert.equal(guest.game.p.slot,1)
  return {host,guest,step}
 }
+
+function combat(g){
+ g.t+=ZGame.WAVE_CALM
+ g.tick(1/60)
+ g.enemies.length=0
+}
+
+test('each waiting player can train locally while the real game stays in the lobby',async()=>{
+ const {host,guest,step}=await pair({train:true})
+ host.api.train();guest.api.train()
+ const local=guest.game
+ step(10,{},true,true)
+ for(const p of [host,guest]){
+  assert.equal(p.training,2)
+  assert.equal(p.game.p.slot,0)
+  assert.equal(p.game.waves.training,true)
+  assert.equal(p.out.length,0)
+ }
+ host.game.t=30;guest.game.kills=2
+ step(2)
+ host.api.stopTraining()
+ assert.equal(host.summary.waves,1)
+ assert.equal(host.practice.length,1)
+ assert.equal(host.practice[0].score,500)
+ host.api.start();step(10)
+ assert.equal(guest.practice.length,1)
+ assert.equal(guest.practice[0].score,200)
+ assert.notEqual(guest.game,local)
+ assert.equal(guest.game.p.slot,1)
+ for(const p of [host,guest]){
+  assert.equal(p.game.waves.score,0)
+  assert.equal(p.game.waves.training,false)
+  assert.equal(p.game.waves.number,1)
+  assert.ok(p.game.t>0&&p.game.t<1)
+ }
+})
+
+test('losing the waiting room does not drop the local practice run or post it twice',async()=>{
+ const {guest}=await pair({train:true})
+ guest.api.train()
+ const g=guest.game
+ guest.disconnect()
+ assert.equal(guest.notice,'waveOffline')
+ assert.equal(guest.training,0)
+ assert.equal(guest.practice,undefined)
+ g.t=30
+ guest.engine.tick(1/60,{})
+ assert.ok(g.t>30)
+ assert.equal(g.waves.cleared,1)
+ guest.api.stopTraining()
+ guest.api.stopTraining()
+ assert.equal(guest.summary.waves,1)
+ assert.equal(guest.practice.length,1)
+ assert.equal(guest.practice[0].score,500)
+ assert.equal(guest.out.length,0)
+})
 
 test('CPU orders go to one or all, and follow the sender on both screens',async()=>{
  const {host,guest,step}=await pair({cpu:true})
@@ -191,11 +251,14 @@ test('CPU seats use host simulation, do not require a channel and get their own 
  assert.equal(g.t,t)
  guest.hide(false);step(30)
  assert.ok(g.t>t)
- g.t=ZGame.SQUAD_SECONDS-1/60;step(2)
+ g.t=600-1/60;step(2)
+ assert.equal(g.result,'')
+ for(const m of g.squad)Object.assign(m,{hp:0,down:1})
+ step(2)
  host.engine.finish();guest.engine.finish()
  assert.equal(host.record.cpu,2)
  assert.equal(host.record.size,4)
- assert.equal(host.record.cleared,1)
+ assert.equal(host.record.waves,20)
  assert.equal(host.submit,true)
  assert.equal(guest.submit,false)
  assert.deepEqual({...host.record},{...guest.record})
@@ -242,6 +305,7 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
   const {host,guest,step}=await pair()
   step(15)
   const g=host.game
+  combat(g)
   const howler=g.spawn('howler',.3,7)
   const normal=g.spawn('brute',-9,6);normal.stun=15
   g.squad[1].flashbang=1
@@ -267,7 +331,9 @@ test('both peers see the elite tell and the same cancellation, reinforcement, lo
    assert.equal(peer.howls.at(-1),'howlerKill')
    assert.equal(peer.game.squad[1].kills,1)
    assert.equal(peer.game.kills,1)
-   assert.deepEqual(Array.from(peer.game.items.slice(before),i=>i.kind),['ammo','kit'])
+   const drops=Array.from(peer.game.items.slice(before),i=>i.kind)
+   assert.deepEqual(drops.filter(kind=>kind!=='cache'),['ammo','kit'])
+   assert.deepEqual(drops,Array.from(g.items.slice(before),i=>i.kind))
   }
  }
 })
@@ -295,6 +361,7 @@ test('a guest builds nonlethal cover that blocks both peers until the enemy brea
   assert.ok(world.limit(0,3)<1)
   world.select(world.squad[peer===host?0:1])
  }
+ combat(g)
  const e=g.spawn('walker',0,8)
  for(let frame=0;frame<650&&g.traps.length;frame++)step(1)
  step(5)
@@ -366,6 +433,7 @@ test('guest sees every elite, locked approach, pack and noninfectious down',asyn
  Object.assign(g.p,{x:0,z:6})
  Object.assign(g.squad[1],{x:4,z:6})
  step(10)
+ combat(g)
  for(const kind of ['charger','spitter','guard','hound']){
   g.enemies.length=0
   const boss=g.spawn(kind,0,11)
@@ -392,17 +460,17 @@ test('guest sees every elite, locked approach, pack and noninfectious down',asyn
  }
 })
 
-test('all nine supply drops refill only picked sites and notify both players',async()=>{
+test('each new wave refills only picked sites on both screens',async()=>{
  const {host,guest,step}=await pair()
  step(10)
  const g=host.game,initial=g.items.length
  const fixed=g.items.find(i=>i.kind==='food')
  const box=g.items.find(i=>i.weapon==='rifle')
  let prev=box
- for(let minute=1;minute<=9;minute++){
+ for(let wave=1;wave<=21;wave++){
   g.enemies.length=0;g.fire=40
   g.items.splice(g.items.indexOf(prev),1)
-  g.t=60*minute-.15
+  g.t=ZGame.WAVE_SECONDS*wave-.15
   step(6)
   assert.equal(guest.game.items.length,initial-1)
   step(9)
@@ -411,7 +479,7 @@ test('all nine supply drops refill only picked sites and notify both players',as
   assert.equal(current.weapon,box.weapon)
   assert.notEqual(current.id,prev.id)
   for(const peer of [host,guest]){
-   assert.equal(peer.notices,minute)
+   assert.equal(peer.game.waves.cleared,wave)
    assert.equal(peer.game.items.length,initial)
    assert.ok(peer.game.items.some(i=>i.id===fixed.id))
    assert.ok(peer.game.items.some(i=>i.id===current.id))
@@ -551,40 +619,49 @@ test('fire goes out and can be relit for all peers even with team lanterns on',a
  }
 })
 
-test('guest sees the same resupply, extended night clock and helicopter rescue as the host',async()=>{
+test('both peers see the quiet opening, rush, supplies and score past ten minutes until a team wipe',async()=>{
  const {host,guest,step}=await pair()
- step(30)
  const g=host.game
+ step(180)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.number,1)
+  assert.ok(game.waves.calm>0)
+  assert.equal(game.enemies.length,0)
+ }
+ step(45)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.calm,0)
+  assert.ok(game.enemies.length>0)
+ }
  g.items.length=0
- g.t=59.8
+ g.t=29.8
  step(6)
  assert.equal(guest.game.items.length,0)
  step(24)
  const items=game=>Array.from(game.items,i=>[i.id,i.kind])
  assert.ok(g.items.length>0)
  assert.deepEqual(items(guest.game),items(g))
- g.t=2*ZGame.DAY-.1
+ g.kills=4
+ g.t=599.8
  step(24)
  for(const {game} of [host,guest]){
-  assert.ok(game.t>2*ZGame.DAY)
-  assert.equal(game.night,1)
+  assert.ok(game.t>600)
   assert.equal(game.result,'')
+  assert.equal(game.waves.number,21)
+  assert.equal(game.waves.cleared,20)
+  assert.equal(game.waves.score,10400)
+  assert.equal(game.waves.remaining,30)
+  assert.ok(game.waves.calm>3)
  }
  assert.ok(Math.abs(g.t-guest.game.t)<.06)
- g.fire=0
- g.t=ZGame.SQUAD_SECONDS-.2
- step(6)
- assert.equal(guest.game.result,'')
- step(18)
- assert.equal(g.result,'win')
- assert.equal(guest.game.result,'win')
- assert.equal(guest.game.t,g.t)
- assert.ok(Math.abs(g.t-600)<1e-7)
+ for(const m of g.squad)Object.assign(m,{hp:0,down:1})
+ step(2)
  for(const peer of [host,guest]){
+  assert.equal(peer.game.result,'lose')
   peer.engine.finish()
-  assert.deepEqual(peer.result,{win:true,kills:0,seconds:600})
-  assert.equal(peer.record.seconds,600)
-  assert.equal(peer.record.cleared,1)
+  assert.deepEqual(peer.result,{win:false,kills:4,waves:20})
+  assert.equal(peer.record.waves,20)
+  assert.equal(peer.record.score,10400)
   assert.equal(peer.submit,peer===host)
  }
 })
@@ -592,6 +669,7 @@ test('guest sees the same resupply, extended night clock and helicopter rescue a
 test('guest keeps a full four-person crowd plus turned survivors in sync',async()=>{
  const {host,guest,step}=await pair()
  step(30)
+ combat(host.game)
  for(let i=0;i<60;i++)host.game.spawn('walker',i%10*3-14,Math.floor(i/10)*3-18).stun=20
  Object.assign(host.game.squad[1],{hp:0,down:1,turn:.02})
  step(18)

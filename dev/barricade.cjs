@@ -1,11 +1,12 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,BARRICADE_HP}=require('../simulation.js')
+const {start,DAY,WAVE_CALM,BARRICADE_HP}=require('../simulation.js')
 const dt=1/60
 function field(team=false){
  const events=[],g=start([],502,e=>events.push(e))
  if(team){
   g.joinSquad([0,1])
+  g.t=WAVE_CALM;g.tick(dt);g.enemies.length=events.length=0
   Object.assign(g.squad[1],{x:5,z:8,a:0})
  }
  Object.assign(g.p,{x:0,z:8,a:0,wood:2})

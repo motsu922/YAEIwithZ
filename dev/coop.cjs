@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,SQUAD_SECONDS,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_CALM,dist}=require('../simulation.js')
 function field(n=2,trees=[]){
  const events=[],g=start(trees,502,e=>events.push(e))
  g.joinSquad([0,1,2,3].slice(0,n))
@@ -67,20 +67,20 @@ test('a delayed trap kill belongs to its builder, not the last player processed'
  time(1)
  assert.deepEqual([a.kills,replacement.kills,c.kills,g.kills],[0,0,0,2])
 })
-test('drop-ins keep host kills and a reused seat starts fresh without changing the team total',()=>{
+test('drop-ins exclude solo kills and a reused seat starts fresh without changing the team total',()=>{
  const g=start()
  g.spawn('walker',1,4)
  g.action('grenade')
  g.tick(1/60)
  g.joinSquad([0,1],true)
  const [host,guest]=g.squad
- assert.deepEqual([host.kills,guest.kills,g.kills],[1,0,1])
+ assert.deepEqual([host.kills,guest.kills,g.waves.kills,g.kills],[0,0,0,1])
  g.spawn('runner',-1,5)
  g.select(guest);g.action('grenade');g.select(host)
- assert.deepEqual([host.kills,guest.kills,g.kills],[1,1,2])
+ assert.deepEqual([host.kills,guest.kills,g.waves.kills,g.kills],[0,1,1,2])
  g.squad=[host]
  const replacement=g.addMember(1)
- assert.deepEqual([host.kills,replacement.kills,g.kills],[1,0,2])
+ assert.deepEqual([host.kills,replacement.kills,g.waves.kills,g.kills],[0,0,1,2])
 })
 test('a shot wounds only the first teammate in its path and never awards a kill',()=>{
  for(const gun of ['pistol','shotgun','rifle']){
@@ -132,6 +132,7 @@ test('a vaccine is spent only on completed rescue, not on a tap, interruption, o
 })
 test('a bitten teammate turns once, survives a grenade and can be revived where subdued',()=>{
  const {g,time,team:[a,b]}=field()
+ g.t=WAVE_CALM;time(1);g.enemies.length=0
  const attacker=g.spawn('walker',0,8.4)
  time(60)
  assert.equal(b.hp,0);assert.ok(b.turn>5)
@@ -213,19 +214,19 @@ test('a lit camp at solo dawn does not end the team night, but a full wipe does'
  empty.team.forEach(m=>m.hp=0)
  empty.time(1);assert.equal(empty.g.result,'lose')
 })
-test('helicopter rescues the last survivor anywhere at ten minutes, but never after a wipe',()=>{
- assert.equal(SQUAD_SECONDS,600)
+test('the last survivor keeps fighting at ten minutes unless the squad is wiped',()=>{
  for(const wipe of [false,true]){
   const {g,time,team:[a,b]}=field()
   Object.assign(a,{hp:0,down:1})
   Object.assign(b,{x:19,z:19})
-  g.fire=0;g.t=SQUAD_SECONDS-1
-  time(59)
+  g.fire=0;g.t=600-2/60
+  time(1)
   assert.ok(g.t>=599&&g.t<600)
   assert.equal(g.result,'')
   if(wipe)Object.assign(b,{hp:0,down:1})
   time(1)
-  assert.equal(g.result,wipe?'lose':'win')
+  assert.equal(g.result,wipe?'lose':'')
+  assert.equal(g.waves.number,21)
   assert.ok(Math.abs(g.t-600)<1e-7)
  }
 })
@@ -240,7 +241,7 @@ test('solo still needs a lit fire for rescue at dawn',()=>{
  g.tick(1/60)
  assert.equal(g.result,'win')
 })
-test('looted supplies return every 60 seconds only in co-op',()=>{
+test('looted supplies return every wave only in co-op',()=>{
  function loot(g){
   const {x,z}=g.p
   for(const item of g.items.slice()){
@@ -259,11 +260,10 @@ test('looted supplies return every 60 seconds only in co-op',()=>{
    g.enemies.length=0
   }
   assert.equal(solo.items.length,0)
-  // Repeated 1/60 increments may reach a whole minute one frame late.
-  if(frame%3600===1&&frame>1){
+  if(frame%(WAVE_SECONDS*60)===0){
    assert.ok(team.items.length>0)
    assert.equal(new Set(team.items.map(i=>i.id)).size,team.items.length)
    loot(team)
-  }else if(frame%3600!==0)assert.equal(team.items.length,0)
+  }else assert.equal(team.items.length,0)
  }
 })

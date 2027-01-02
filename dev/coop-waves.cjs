@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,DAY,dist}=require('../simulation.js')
+const {start,DAY,WAVE_SECONDS,WAVE_CALM,dist}=require('../simulation.js')
 const dt=1/60
 
 function field(size,seed=502){
@@ -21,15 +21,24 @@ function night(size,seconds=DAY){
  return waves
 }
 
-test('first night scales 42 arrivals per member without shortening the solo wave intervals',()=>{
+test('solo keeps 42 arrivals and all first-night scripted rushes',()=>{
  const solo=night(1)
- for(const [size,total] of [[1,42],[2,84],[3,126],[4,168]]){
-  const waves=size===1?solo:night(size)
-  assert.equal(waves.reduce((sum,w)=>sum+w.kinds.length,0),total,`${size} player(s)`)
-  assert.deepEqual(waves.map(w=>[w.frame,w.kinds.length]),solo.map(w=>[w.frame,w.kinds.length*size]))
-  for(const [second,kinds] of [[9,['walker']],[62,['runner']],[116,['brute']],[151,['runner','walker']]]){
-   const wave=waves.find(w=>Math.abs(w.frame-second*60)<=1)
-   assert.deepEqual(wave?.kinds.slice().sort(),Array(size).fill(kinds).flat().sort(),`${size} player(s) at ${second}s`)
+ assert.equal(solo.reduce((sum,w)=>sum+w.kinds.length,0),42)
+ for(const [second,kinds] of [[9,['walker']],[62,['runner']],[116,['brute']],[151,['runner','walker']]]){
+  const wave=solo.find(w=>Math.abs(w.frame-second*60)<=1)
+  assert.deepEqual(wave?.kinds.slice().sort(),kinds.sort(),`at ${second}s`)
+ }
+})
+
+test('first three team waves have 3, 4 and 5 attacks with one arrival per member',()=>{
+ for(const size of [2,3,4]){
+  const waves=night(size,3*WAVE_SECONDS)
+  for(let i=0;i<3;i++){
+   const start=i*WAVE_SECONDS*60
+   const groups=waves.filter(w=>w.frame>start&&w.frame<start+WAVE_SECONDS*60)
+   assert.equal(groups.length,3+i)
+   assert.equal(groups[0].frame,start+WAVE_CALM*60)
+   for(const group of groups)assert.equal(group.kinds.length,size)
   }
  }
 })
@@ -59,7 +68,7 @@ test('late joins and disconnects resize the next wave, while a downed teammate s
  Object.assign(g.squad[1],{hp:0,down:1,turn:5})
  wave(29,3)
  g.squad=g.squad.filter(m=>m.slot!==1)
- wave(39,2)
+ wave(38,2)
  g.squad=g.squad.filter(m=>m.slot===0)
  wave(49,1)
 })

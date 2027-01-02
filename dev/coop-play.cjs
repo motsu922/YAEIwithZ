@@ -1,4 +1,4 @@
-// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--switch] [--webkit] [--cpu]
+// node dev/local.cjs coop-play [--two] [--rtc] [--dropin] [--background] [--relay] [--switch] [--webkit] [--cpu] [--waves]
 // Default transport is BroadcastChannel. --rtc uses real data channels,
 // anonymous emulator identities and local Firestore rules on port 18533.
 // --relay requires TURN from the first offer and uses a loopback TURN server.
@@ -19,6 +19,8 @@ assert(!background||rtc,'Background test needs a local RTC server')
 const dropin=process.argv.includes('--dropin')
 assert(!dropin||rtc,'Drop-in requires --rtc and a fresh demo-yaei-z emulator')
 const cpu=process.argv.includes('--cpu')
+const waves=process.argv.includes('--waves')
+assert(!waves||!cpu&&!dropin&&!background&&!process.argv.includes('--switch'),'Run wave checks separately')
 assert(!cpu||!dropin&&!background&&!process.argv.includes('--switch'),'Run CPU checks separately')
 const app='https://firestore.googleapis.com/v1/projects/yaei-wild-camp-922/databases/(default)/documents'
 const emulator='http://127.0.0.1:18533/v1/projects/demo-yaei-z/databases/(default)/documents'
@@ -46,12 +48,12 @@ async function setupRTC(page,relay){
    assert.equal(method,'POST')
    const {from}=JSON.parse(body).structuredQuery
    assert.equal(from.length,1)
-   assert(['zDropins',cpu?'zCpuScores':'zTeamScores'].includes(from[0].collectionId))
-  }else if(/^\/z(?:Team|Cpu)Scores\/[a-f0-9]{32}$/.test(path)){
+   assert(['zDropins',waves?'zWaveScores':cpu?'zCpuWaveScores':'zTeamWaveScores'].includes(from[0].collectionId))
+  }else if(/^\/z(?:TeamWave|CpuWave|Wave)Scores\/[a-f0-9]{32}$/.test(path)){
    assert.equal(method,'GET')
   }else{
    assert(path.startsWith('/zRooms/')||path.startsWith('/zDropins/')||path==='/zMatch/queue'||path===':commit'||path===':batchGet'||
-    /^\/z(?:Team|Cpu)Owners\/[a-f0-9]{32}$/.test(path)&&method==='GET')
+    /^\/z(?:TeamWave|CpuWave|Wave)Owners\/[a-f0-9]{32}$/.test(path)&&method==='GET')
    assert.equal(headers.Authorization,'Bearer '+identity.token)
   }
   requests++
@@ -60,7 +62,7 @@ async function setupRTC(page,relay){
   // Map returned document names back just as we map the request paths.
   // The app validates both collection and Firebase project on leaderboard reads.
   const text=await r.text()
-  return {status:r.status,body:path===':runQuery'||path.startsWith('/zCpuScores/')||path.startsWith('/zTeamScores/')
+  return {status:r.status,body:path===':runQuery'||/^\/z(?:TeamWave|CpuWave|Wave)Scores\//.test(path)
    ?text.replaceAll('projects/demo-yaei-z/databases/', 'projects/yaei-wild-camp-922/databases/'):text}
  })
  await page.addInitScript(({app,identity,localServers})=>{
@@ -176,7 +178,7 @@ async function main(){
     return route.abort()
    }
    if(dest.pathname.endsWith('/team-rank.js')){
-    if(rtc||cpu){
+    if(rtc||cpu||waves){
      const response=await route.fetch()
      return route.fulfill({response,body:await response.text()+'\n;const finishTeam=ZTeamRank.finish;ZTeamRank.finish=(row,host)=>{window.teamResult={row,host};finishTeam(row,host)}'})
     }
@@ -204,7 +206,7 @@ async function main(){
   const context=await createContext()
   async function open(slot,href=url.href){
    // Opt-in preferences and previous solo runs must never leak between devices.
-   const ctx=(dropin||background||cpu&&rtc||process.argv.includes('--switch'))&&slot?await createContext():context
+   const ctx=(dropin||background||(cpu||waves)&&rtc||process.argv.includes('--switch'))&&slot?await createContext():context
    const page=await ctx.newPage()
    if(rtc)traffic.push(await setupRTC(page,relay))
    pages.push(page)
@@ -222,25 +224,31 @@ async function main(){
     ZSquadUI.finish=(...args)=>{window.endCount++;return end(...args)}
     ZRank.finish=(...args)=>{window.rankCalls++;return rank(...args)}
    })
+   if(waves)await page.evaluate(()=>{
+    const save=ZTeamRank.recordWave
+    window.waveRecords=[]
+    ZTeamRank.recordWave=row=>{waveRecords.push(row);save(row)}
+   })
    return page
   }
   async function verifyResult(host,guest){
    if(!rtc)return
    stage=cpu?'real CPU score and read-only guest':'real team score and read-only guest'
    await host.waitForFunction(prefix=>JSON.parse(localStorage.getItem(prefix+teamResult.row.id))?.pending===false,
-    cpu?'yaeiwithz.v1.cpu.':'yaeiwithz.v1.team.')
-   if(cpu){
-    const row=await host.evaluate(()=>teamResult.row)
-    const response=await fetch(emulator+'/zCpuScores/'+row.id)
-    assert.equal(response.status,200)
-    const {fields}=await response.json()
-    for(const key of ['score','size','cpu'])assert.equal(Number(fields[key].integerValue),row[key])
-    assert.equal((await fetch(emulator+'/zTeamScores/'+row.id)).status,404)
-   }
+    cpu?'yaeiwithz.v1.cpuwave.':'yaeiwithz.v1.teamwave.')
+   const row=await host.evaluate(()=>teamResult.row)
+   const target=cpu?'zCpuWaveScores':'zTeamWaveScores'
+   const response=await fetch(emulator+'/'+target+'/'+row.id)
+   assert.equal(response.status,200)
+   const {fields}=await response.json()
+   for(const key of ['score','size','kills','waves',...(cpu?['cpu']:[])])assert.equal(Number(fields[key].integerValue),row[key])
+   for(const collection of ['zWaveScores','zCpuWaveScores','zTeamWaveScores'].filter(c=>c!==target))
+    assert.equal((await fetch(emulator+'/'+collection+'/'+row.id)).status,404)
    for(const p of [host,guest].filter(Boolean)){
     await p.tap('#squadRanking')
     await p.waitForFunction(()=>document.querySelector('#teamList').textContent.includes(teamResult.row.id.slice(0,6).toUpperCase()))
     assert.equal(await p.isVisible('#teamEditor'),p===host)
+    assert.equal(await p.innerText('.teamRow.mine span:nth-child(5)'),String(row.waves))
     if(cpu){
      assert.equal(await p.getAttribute('#teamCpuTab','aria-pressed'),'true')
      assert((await p.innerText('#teamList')).includes(pages.length+'+'+(4-pages.length)))
@@ -256,7 +264,7 @@ async function main(){
   }
   async function inGame(n){
    await Promise.all(pages.slice(0,n).map((p,id)=>p.waitForFunction(([id,n])=>
-    document.body.dataset.mode==='play'&&window.live?.squad?.length===n&&live.p.slot===id&&
+    document.body.dataset.mode==='play'&&window.live?.waves&&live.squad?.length===n&&live.p.slot===id&&
     document.querySelector('#squadStrip .own')?.firstChild.textContent===String(id+1),[id,n])))
   }
   async function cpuOrders(host){
@@ -338,10 +346,12 @@ async function main(){
     live.squad.every(m=>m.slot<n?!m.cpu:m.cpu===true)&&
     document.querySelectorAll('#squadStrip > span.cpu[aria-label*="CPU"]').length===4-n,humans)))
    stage='CPU movement and combat'
+   await host.waitForFunction(()=>!live.waves.calm)
    // Only the host places the target. Leave all players idle and verify that
    // the simulated teammates move and score on every connected screen.
    const positions=await host.evaluate(()=>{
     live.enemies.length=0
+    for(const m of live.squad)m.inv=120
     const bots=live.squad.filter(m=>m.cpu),m=bots[0]
     Object.assign(live.spawn('walker',m.x,m.z+2.2),{hp:1,cool:15})
     return bots.map(({slot,x,z})=>({slot,x,z}))
@@ -351,11 +361,8 @@ async function main(){
    await shot(pages.at(-1),humans===1?'cpu':'cpu-guest')
    await cpuOrders(host)
    stage='dedicated CPU ranking'
-   await host.evaluate(mixed=>{
-    live.enemies.length=0
-    if(mixed)live.t=ZGame.SQUAD_SECONDS-.1
-    else for(const m of live.squad)Object.assign(m,{hp:0,down:1})
-   },humans>1)
+   const completed=humans+1
+   await wipe(host,completed)
    const results=await Promise.all(pages.map(async p=>{
     await p.waitForSelector('body[data-mode=squadEnd] #squadRanking')
     assert.equal(await p.locator('#squadTallies > li.cpu').count(),4-humans)
@@ -363,17 +370,17 @@ async function main(){
     const {row,host:owner}=await p.evaluate(()=>teamResult)
     assert.equal(owner,p===host)
     assert.deepEqual(await p.evaluate(()=>[live.result,endCount,rankCalls,live.kills]),
-     [humans===1?'lose':'win',p===host?humans:1,0,row.kills])
+     ['lose',p===host?humans:1,0,row.kills])
     assert.equal(row.size,4)
     assert.equal(row.cpu,4-humans)
-    assert.equal(row.cleared,humans-1)
-    assert.equal(row.score,10*row.seconds+100*row.kills+2500*row.cleared)
+    assert.equal(row.waves,completed)
+    assert.equal(row.score,500*row.waves+100*row.kills)
     return row
    }))
    for(const row of results)assert.deepEqual(row,results[0])
    if(!rtc)assert.deepEqual(await host.evaluate(()=>{
     const {id}=teamResult.row
-    return [JSON.parse(localStorage.getItem('yaeiwithz.v1.cpu.'+id))?.pending,localStorage.getItem('yaeiwithz.v1.team.'+id)]
+    return [JSON.parse(localStorage.getItem('yaeiwithz.v1.cpuwave.'+id))?.pending,localStorage.getItem('yaeiwithz.v1.teamwave.'+id)]
    }),[true,null])
    await shot(host,'cpu-result')
    await verifyResult(host,pages[1])
@@ -382,24 +389,47 @@ async function main(){
     await p.waitForSelector('body[data-mode=intro] #squadOpen')
    }
   }
-  async function rescue(host){
+  async function wipe(host,completed){
+   // Jump only on the host. Observe the boundary on every device before
+   // wiping the team so a stale snapshot cannot pass as a fresh result.
+   await host.evaluate(n=>{
+    live.enemies.length=0
+    live.t=live.waves.origin+n*ZGame.WAVE_SECONDS-.1
+   },completed)
+   await Promise.all(pages.map(p=>p.waitForFunction(n=>live.waves?.cleared===n&&live.waves.number===n+1&&
+    live.waves.score===500*n+100*live.waves.kills&&!live.result&&document.body.dataset.mode==='play',completed)))
+   await host.evaluate(()=>{
+    live.enemies.length=0
+    for(const m of live.squad)Object.assign(m,{hp:0,down:1})
+   })
+   for(const p of pages){
+    await p.waitForSelector('body[data-mode=squadEnd] #squadHome')
+    const {row}=await p.evaluate(()=>teamResult)
+    assert.equal(row.waves,completed)
+    assert.equal(row.score,completed*500+row.kills*100)
+    assert.deepEqual(await p.locator('#squadResult > div > b').allTextContents(),
+     [row.score.toLocaleString('ja-JP')+' PT',String(completed),String(row.kills)])
+   }
+  }
+  async function endless(host){
    stage='still night after the solo rescue time'
    const tallies=await host.evaluate(()=>{
-    live.fire=40;live.enemies.length=0;live.t=181
+    live.fire=40;live.enemies.length=0;live.t=live.waves.origin+181
     const spots=[[.3,3.1],[-.9,4.1],[-2.4,4.1],[-3.55,3.1]]
     for(const m of live.squad)if(m.hp>0)Object.assign(m,{x:spots[m.slot][0],z:spots[m.slot][1],y:0})
     return live.squad.map(m=>m.kills)
    })
    const kills=tallies.reduce((a,b)=>a+b,0)
-   await Promise.all(pages.map(p=>p.waitForFunction(()=>live.t>181&&live.night===1&&
+   await Promise.all(pages.map(p=>p.waitForFunction(()=>live.t>181&&live.night===1&&live.waves.cleared===6&&
     !live.result&&!endCount&&document.body.dataset.mode==='play')))
    if(!dropin){
     stage='co-op Howler charge, visual tell and flash interrupt'
+    await host.waitForFunction(()=>!live.waves.calm)
     await host.evaluate(()=>{
      live.enemies.length=0
      Object.assign(live.p,{x:2.1,z:5.2,flashbang:1,lantern:true,oil:50,cool:0})
      live.holdForShot=true
-     live.spawn('howler',2.45,2.65)
+     live.spawn('howler',2.45,2.65).fixture=true
     })
     await Promise.all(pages.map(p=>p.waitForFunction(()=>
      live.enemies.some(e=>e.howler&&e.howl>0&&e.howl<2.1)&&document.querySelector('#goal').offsetWidth>0&&
@@ -422,6 +452,7 @@ async function main(){
        live.spawn(kind,3.67,3.48)
        for(const enemy of live.enemies)enemy.cool=8
       }
+      for(const enemy of live.enemies)enemy.fixture=true
      },kind)
      await Promise.all(pages.map(p=>p.waitForFunction(kind=>{
       const pack=live.enemies.filter(e=>e.elite===kind)
@@ -448,27 +479,16 @@ async function main(){
      await shot(host,'reinforced')
     }finally{await host.keyboard.up('v')}
    }
-   stage='ten-minute helicopter rescue away from camp'
-   await host.evaluate(()=>{
-    const survivor=live.squad.slice().reverse().find(m=>m.hp>0)
-    Object.assign(survivor,{x:0,z:11,y:0})
-    live.enemies.length=0;live.t=599.7
-   })
-   await Promise.all(pages.map(async p=>{
-    await p.waitForSelector('body[data-mode=squadRescue]')
-    if(p===host){
-     await p.waitForTimeout(2600)
-     assert.equal(await p.getAttribute('body','data-mode'),'squadRescue')
-     await shot(p,dropin?'dropin-helicopter':'helicopter')
-    }
-    await p.waitForSelector('body[data-mode=squadEnd] #squadHome')
-    assert.deepEqual(await p.locator('#squadResult > div > b').allTextContents(),[String(kills),'10:00'])
-    assert.deepEqual(await p.locator('#squadTallies .squadKills').allTextContents(),tallies.map(String))
-   }))
+   stage='survive ten minutes, then lose as a team'
+   await wipe(host,20)
    const results=await Promise.all(pages.map(p=>p.evaluate(()=>teamResult)))
    assert.equal(results.filter(r=>r.host).length,1)
-   assert.ok(results.every(({row})=>row.id===results[0].row.id&&row.size===pages.length&&row.cleared===1&&
-    row.seconds===600&&row.kills===kills&&row.score===8500+100*kills))
+   for(const {row} of results){
+    assert.deepEqual(row,results[0].row)
+    assert.equal(row.size,pages.length)
+    assert.equal(row.kills,kills)
+   }
+   for(const p of pages)assert.deepEqual(await p.locator('#squadTallies .squadKills').allTextContents(),tallies.map(String))
   }
   async function checkPeers(expected){
    if(!rtc)return
@@ -609,20 +629,116 @@ async function main(){
    try{
     await Promise.all(pages.map(p=>p.waitForFunction(z=>live.squad[1].z>z+.4,z)))
    }finally{await guest.keyboard.up('s')}
-   await rescue(host)
-   stage='drop-in rescue without solo score'
+   await endless(host)
+   stage='drop-in waves without solo score'
    for(const p of pages){
-    assert.equal(await p.innerText('#squadTitle'),'生還')
+    assert.equal(await p.innerText('#squadTitle'),'全滅')
     assert.deepEqual(await p.evaluate(()=>[endCount,rankCalls,localStorage.getItem('yaeiwithz.v2.best')]),[1,0,null])
    }
    await verifyResult(host,guest)
    for(const p of pages.slice().reverse())await p.tap('#squadHome')
    assert(traffic.every(count=>count()>0))
    assert.deepEqual(errors,[])
-   console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(pages.length-1)+', clock, loot, fire, movement, shared rescue and no solo ranking')
+   console.log('Edge OK: local WebRTC, opt-in off by default, solo decline, join in progress ×'+(pages.length-1)+', clock, loot, fire, movement, shared wave score and no solo ranking')
    return
   }
   const host=await open(0)
+  if(waves){
+   async function practice(page,roomCount){
+    await page.tap(roomCount?'#squadTrain':'#squadTrainSolo')
+    await page.waitForFunction(()=>window.live?.waves&&live.t>0&&live.p.slot===0&&
+     live.squad.filter(m=>m.cpu).length===3&&document.body.dataset.mode==='play')
+    if(roomCount)assert.equal(await page.innerText('#waveBack b'),roomCount+'/4')
+    await page.evaluate(()=>{
+     // Cross one real boundary and make inventory carry-over detectable.
+     for(const m of live.squad)m.inv=120
+     live.p.wood=55
+     live.t=29.98
+    })
+    await page.waitForFunction(()=>live.waves.cleared===1)
+   }
+   async function checkWave(page,count){
+    assert.deepEqual(await page.evaluate(()=>[waveRecords.length,rankCalls,endCount,!!window.teamResult]),[count,0,0,false])
+    const row=await page.evaluate(()=>waveRecords.at(-1))
+    assert.ok(row.waves>=1)
+    assert.equal(row.score,row.waves*500+row.kills*100)
+    await page.waitForFunction(([id,online])=>
+     JSON.parse(localStorage.getItem('yaeiwithz.v1.wave.'+id))?.pending===!online,[row.id,rtc])
+    if(rtc){
+     const r=await fetch(emulator+'/zWaveScores/'+row.id)
+     assert.equal(r.status,200)
+     const {fields}=await r.json()
+     for(const k of ['waves','score','kills'])assert.equal(Number(fields[k].integerValue),row[k])
+     for(const collection of ['zTeamWaveScores','zCpuWaveScores'])
+      assert.equal((await fetch(emulator+'/'+collection+'/'+row.id)).status,404)
+    }
+    return row
+   }
+   stage='standalone WAVE score and result'
+   assert.equal(await host.innerText('#squadOpen b'),'co-op')
+   await host.tap('#squadOpen')
+   await practice(host,0)
+   await host.evaluate(()=>{for(const m of live.squad)Object.assign(m,{hp:0,down:1})})
+   await host.waitForSelector('#waveResult')
+   const first=await checkWave(host,1)
+   assert.equal(await host.innerText('#waveCleared'),String(first.waves))
+   assert.equal(await host.innerText('#waveKills'),String(first.kills))
+   assert.ok(await host.isHidden('#waveRoom'))
+   await shot(host,'wave-result')
+   if(rtc){
+    await host.tap('#waveRank')
+    await host.waitForSelector('#teamWaveTab[aria-pressed=true]')
+    await host.waitForSelector('.teamRow.mine')
+    await shot(host,'wave-ranking')
+    await host.tap('#teamClose')
+   }
+   await host.tap('#waveHome')
+   assert.deepEqual(await host.evaluate(()=>opens),[])
+   await checkPeers([0])
+   stage='host training with private room open'
+   await host.tap('#squadOpen')
+   await host.tap('#squadHost')
+   await host.tap('#squadCopy')
+   const invite=await host.inputValue('#squadLink')
+   await practice(host,1)
+   await host.tap('#waveBack')
+   await host.tap('#waveStay')
+   assert.ok(await host.isHidden('#squadLobby'))
+   await checkPeers([0])
+   stage='guest joins during local training'
+   const guest=await open(1,invite)
+   await guest.tap('#squadJoin')
+   await guest.waitForSelector('#squadTrain')
+   await host.waitForFunction(()=>document.querySelector('#waveBack b')?.textContent==='2/4')
+   assert.equal(await guest.locator('#squadRoster .occupied').count(),2)
+   assert.equal(await host.evaluate(()=>live.squad.filter(m=>m.cpu).length),3)
+   await shot(host,'wave-wait')
+   await practice(guest,2)
+   await checkPeers([1,1])
+   stage='return without closing room'
+   await host.tap('#waveBack')
+   await host.tap('#waveStop')
+   await host.waitForSelector('#squadStart:enabled')
+   assert.ok(await host.isVisible('#waveSummary'))
+   assert.equal(await host.locator('#squadRoster .occupied').count(),2)
+   const hostWave=await checkWave(host,2)
+   assert.notEqual(first.id,hostWave.id)
+   await shot(host,'wave-room')
+   stage='host starts a fresh wave match while the guest is still training'
+   await start(host,2)
+   const guestWave=await checkWave(guest,1)
+   assert.notEqual(hostWave.id,guestWave.id)
+   for(const p of pages){
+    await p.waitForFunction(()=>live.t>0&&live.waves?.number===1&&live.squad.every(m=>!m.cpu))
+    assert.ok(await p.evaluate(()=>live.t<20&&live.squad.every(m=>m.wood===1)&&live.waves.cleared===0&&live.waves.score===0))
+    assert.ok(await p.isHidden('#waveBack'))
+    assert.ok(await p.isHidden('#squadLobby'))
+   }
+   await checkPeers([1,1])
+   assert.deepEqual(errors,[])
+   console.log(wk?'WebKit OK:':'Edge OK:','WAVE standalone loss, training during invite, guest joins, lobby return, independent scores, fresh wave match')
+   return
+  }
   if(cpu){
    stage='local CPU team and voluntary exit'
    await host.tap('#squadOpen')
@@ -723,7 +839,7 @@ async function main(){
    await cpuMatch(host)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','local 1+3, leave, private 2+2, CPU movement, kills, individual and group orders, sync, dedicated CPU scores for defeat and rescue')
+   console.log(wk?'WebKit OK:':'Edge OK:','local 1+3, leave, private 2+2, CPU movement, kills, individual and group orders, sync, dedicated CPU wave scores')
    return
   }
   stage='private game'
@@ -847,7 +963,7 @@ async function main(){
   await host.evaluate(()=>{
    const tick=live.tick
    live.tick=(...args)=>{
-    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.elite)
+    live.enemies=live.enemies.filter(e=>e.feralSlot!=null||e.fixture)
     for(const e of live.enemies){
      if(e.feralSlot!=null)e.cool=10
      // Allow a screenshot on slow software renderers without losing the tell.
@@ -859,7 +975,9 @@ async function main(){
   })
   const follower=pages.at(-1)
   stage='individual kills'
+  await host.waitForFunction(()=>!live.waves.calm)
   await host.evaluate(()=>{
+   live.enemies.length=0
    const local=live.p
    for(const [i,count] of [[0,1],[1,2]]){
     const p=live.squad[i]
@@ -977,12 +1095,12 @@ async function main(){
   await follower.waitForSelector('#squadWatch')
   assert(await follower.isHidden('#fight'))
   await shot(follower,'spectator')
-  await rescue(host)
-  stage='shared rescue'
-  await shot(host,'rescue')
+  await endless(host)
+  stage='shared wave score'
+  await shot(host,'team-waves')
   const result=await host.innerText('#squadResult')
   for(const page of pages){
-   assert.equal(await page.innerText('#squadTitle'),'生還')
+   assert.equal(await page.innerText('#squadTitle'),'全滅')
    assert.equal(await page.innerText('#squadResult'),result)
    assert.deepEqual(await page.locator('#squadTallies .squadKills').allTextContents(),['1','2','0','0'].slice(0,size))
    assert.equal(await page.locator('#squadTallies .own').count(),1)
@@ -999,7 +1117,7 @@ async function main(){
    await page.waitForSelector('body[data-mode=intro] #squadOpen')
   }
   assert.deepEqual(errors,[])
-  console.log(wk?'WebKit OK:':'Edge OK:',rtc?'WebRTC + Firestore emulator':'BroadcastChannel','private invitation, guest controls, host exit, public '+size+'-player match, shared loot, giving, revival, friendly fire, conversion, spectating, rescue, no solo ranking or external requests')
+  console.log(wk?'WebKit OK:':'Edge OK:',rtc?'WebRTC + Firestore emulator':'BroadcastChannel','private invitation, guest controls, host exit, public '+size+'-player match, shared loot, giving, revival, friendly fire, conversion, spectating, endless waves, no solo ranking or external requests')
  }catch(err){
   console.error('Co-op stage:',stage,errors)
   for(const p of pages)console.error(await p.evaluate(()=>({

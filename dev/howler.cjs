@@ -1,6 +1,6 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,dist,DAY,SQUAD_SECONDS}=require('../simulation.js')
+const {start,dist,DAY,WAVE_CALM}=require('../simulation.js')
 const dt=1/60
 const hp={howler:320,charger:340,spitter:280,guard:290,hound:148}
 const types=Object.keys(hp)
@@ -20,10 +20,11 @@ function checkWave(enemies,size,due){
  return type
 }
 
-function field(size=2,trees=[],seed=502){
+function field(size=2,trees=[],seed=502,battle=true){
  const events=[],g=start(trees,seed,e=>events.push(e))
  if(size>1){
   g.joinSquad([0,1,2,3].slice(0,size))
+  if(battle){g.t=WAVE_CALM;g.tick(dt);g.enemies.length=events.length=0}
   g.squad.forEach((m,i)=>Object.assign(m,{x:i*1.5,z:6,a:0}))
  }
  const count=type=>events.filter(e=>e.type===type).length
@@ -83,34 +84,34 @@ test('solo day two supports every type and resolves attacks without a team roste
  }
 })
 
-test('day-one solo has no elite, co-op gets a distinct encounter after minutes 3, 6 and 9',()=>{
+test('day-one solo has no elite, co-op gets a distinct encounter every fifth wave',()=>{
  for(const size of [1,2,3,4]){
-  const {g,step}=field(size),due=[180,360,540],seen=new Set()
+  const {g,step}=field(size,[],502,false),due=[123.5,273.5,423.5,573.5],seen=new Set()
   // Keep solo going beyond dawn and measure the team waves without a crowd cap.
-  for(let frame=1;frame<=SQUAD_SECONDS*60;frame++){
+  for(let frame=1;frame<=600*60;frame++){
    g.fire=0
    step()
    if(!g.enemies.length)continue
-   const scheduled=size>1&&frame>due[0]*60
+   const scheduled=size>1&&frame>=due[0]*60
    const type=checkWave(g.enemies,size,scheduled)
    if(scheduled){
     assert.ok(!seen.has(type),'no repeat in the same night')
     seen.add(type)
-    assert.ok(g.t-due.shift()<5)
+    assert.ok(Math.abs(g.t-due.shift())<1e-6)
    }
    g.enemies.length=0
   }
-  assert.equal(seen.size,size===1?0:3)
-  if(size>1)assert.equal(g.result,'win')
+  assert.equal(seen.size,size===1?0:4)
+  if(size>1)assert.equal(g.result,'')
  }
 })
 
 function firstWave(size,index){
  const seed=index*71837
- const g=size===1?solo(2,seed):field(size,[],seed).g
+ const g=size===1?solo(2,seed):field(size,[],seed,false).g
  // Skip the earlier scripted rushes, so only the requested wave is present.
  g.rush=g.big=g.last=1
- g.t=size===1?90:180
+ g.t=size===1?90:123.5
  g.tick(dt)
  const type=checkWave(g.enemies,size,true)
  return {g,type}
@@ -140,7 +141,7 @@ test('elites cannot spawn on solo day one or stack in the next team window',()=>
   const {g,count,step}=field()
   const e=g.spawn(type,0,11)
   e.stun=20
-  g.t=180
+  g.t=123.5
   step(240)
   assert.ok(g.enemies.includes(e))
   assert.equal(g.enemies.filter(i=>i.elite).length,1)
@@ -351,6 +352,13 @@ test('a hound accelerates at close range and a bite never spends a vaccine or in
  }
 })
 
+function checkRewards(drops){
+ const weapons=drops.filter(d=>d.kind==='cache')
+ assert.ok(weapons.length<=1)
+ for(const d of weapons)assert.ok(['shotgun','rifle'].includes(d.weapon))
+ assert.deepEqual(drops.filter(d=>d.kind!=='cache').map(d=>d.kind).sort(),['ammo','kit'])
+}
+
 test('a scheduled pack gives one ammo and kit reward only after the final hound dies',()=>{
  let g
  for(let i=1;i<=64;i++){
@@ -366,8 +374,9 @@ test('a scheduled pack gives one ammo and kit reward only after the final hound 
   g.action('attack',0)
   assert.ok(e.dead)
   assert.equal(g.kills,index+1)
-  const drops=g.items.filter(i=>!existing.has(i)).map(i=>i.kind).sort()
-  assert.deepEqual(drops,index===pack.length-1?['ammo','kit']:[])
+  const drops=g.items.filter(i=>!existing.has(i))
+  if(index===pack.length-1)checkRewards(drops)
+  else assert.deepEqual(drops,[])
  }
 })
 
@@ -388,7 +397,7 @@ test('every elite kill cancels the attack and drops one ammo pack and one kit ex
   assert.deepEqual([host.hp,guest.hp],[100,100])
   assert.deepEqual([host.kills,guest.kills,g.kills],[0,1,1])
   const drops=g.items.filter(item=>!existing.has(item))
-  assert.deepEqual(drops.map(d=>d.kind).sort(),['ammo','kit'])
+  checkRewards(drops)
   for(const drop of drops)assert.ok(dist(drop,e)<3)
  }
 })

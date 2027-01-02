@@ -4,10 +4,12 @@ const assert=require('node:assert/strict')
 const rules=require('../simulation.js')
 const cpu=require('../teammates.js')
 
-function setup(){
+function setup(battle=true){
  const events=[]
  const g=rules.start([],502,e=>events.push(e))
  g.joinSquad([0,1])
+ // Exercise isolated orders and fights in the gap after the first assault.
+ if(battle){g.t=rules.WAVE_CALM;g.tick(1/60);g.enemies.length=events.length=0}
  g.items=[]
  const [human,bot]=g.squad
  Object.assign(human,{x:6,z:5})
@@ -25,6 +27,16 @@ function setup(){
  }
  return {g,human,bot,events,run,update}
 }
+
+test('CPU escorts hold fire while stragglers withdraw during the calm',()=>{
+ const {g,bot,events,run}=setup(false)
+ const e=g.spawn('walker',bot.x,bot.z+2)
+ run(170)
+ assert.ok(g.waves.calm>0)
+ assert.equal(bot.ammo,7)
+ assert.equal(e.hp,e.max)
+ assert.ok(!events.some(e=>e.type==='shot'))
+})
 
 test('the escort takes time to react and shoots with a real owned weapon',()=>{
  const {g,bot,events,run}=setup()

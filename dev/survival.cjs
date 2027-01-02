@@ -104,13 +104,13 @@ assert.notDeepEqual(start([], 502).items, start([], 503).items)
 }
 {
   const g = start(), {p} = g
-  const first = g.spawn('walker', p.x, p.z + 1.65)
+  const targets = [g.spawn('walker', p.x - .6, p.z + 1.65),g.spawn('runner', p.x + .6, p.z + 1.65)]
   g.action('attack', 0)
-  assert.ok(first.dead && g.kills === 1)
-  const target = g.spawn('runner', p.x, p.z + 1.65)
-  const hp = target.hp
+  assert(targets.every(e => !e.dead && e.hp > 0 && e.hp < e.max))
+  assert.equal(g.kills, 0)
+  const hp = targets.map(e => e.hp)
   g.action('attack', 0)
-  assert.equal(target.hp, hp, 'No damage during axe cooldown')
+  assert.deepEqual(targets.map(e => e.hp), hp, 'No damage during axe cooldown')
   frames(g, 31)
   g.action('attack', 0)
   assert.equal(g.kills, 2)

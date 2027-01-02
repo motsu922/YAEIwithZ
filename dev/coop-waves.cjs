@@ -168,7 +168,7 @@ test('new arrivals keep eight metres clear of every live teammate, including tho
  }
 })
 
-test('every normal weapon hit drops a walker or runner on late nights and late waves',()=>{
+test('walkers and runners take two normal axe hits or one firearm hit on every day and wave',()=>{
  for(const mode of ['first','day50','wave3','wave80']){
   for(const weapon of ['axe','pistol','rifle','shotgun'])for(const kind of ['walker','runner']){
    const prior=mode==='day50'?Object.assign(start(),{day:49,result:'win'}):null
@@ -188,6 +188,12 @@ test('every normal weapon hit drops a walker or runner on late nights and late w
    const e=g.spawn(kind,0,weapon==='axe'?6.5:12)
    g.noise=10
    g.action('attack',0)
+   if(weapon==='axe'){
+    assert.ok(!e.dead&&e.hp>0&&e.hp<e.max,mode+' first swing on '+kind)
+    assert.deepEqual([g.kills,p.kills],[0,0])
+    for(let frame=0;frame<30;frame++)g.tick(dt)
+    g.action('attack',0)
+   }
    assert.ok(e.dead,mode+' '+weapon+' '+kind)
    assert.equal(g.kills,1)
    assert.equal(p.kills,1)

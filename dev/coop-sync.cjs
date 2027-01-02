@@ -1834,6 +1834,28 @@ test('friendly fire reports actual pistol damage and only flags a down at zero H
  }
 })
 
+test('two teammates can split the axe hits and only the finishing guest earns the kill',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game
+ Object.assign(g.squad[0],{x:0,z:6})
+ Object.assign(g.squad[1],{x:1.6,z:8})
+ const target=g.spawn('walker',0,7.5)
+ g.action('attack',0)
+ step(6)
+ for(const {game} of [host,guest]){
+  const e=game.enemies.find(m=>m.id===target.id)
+  assert.ok(e.hp>0&&e.hp<e.max&&!e.dead)
+  assert.deepEqual([game.kills,...game.squad.map(m=>m.kills)],[0,0,0])
+ }
+ guest.game.action('attack',-Math.PI/2)
+ step(6)
+ for(const {game} of [host,guest]){
+  assert.ok(game.enemies.find(m=>m.id===target.id).dead)
+  assert.deepEqual([game.kills,...game.squad.map(m=>m.kills)],[1,0,1])
+ }
+})
+
 test('individual and team kill counts agree across both peers after a guest attack',async()=>{
  const {host,guest,step}=await pair()
  step(30)

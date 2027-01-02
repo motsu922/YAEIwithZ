@@ -61,6 +61,7 @@ async function pair({holdInitial=false,publicMatch=false,cpu=false,train=false,c
    onSignal:(slot,kind)=>p.signals.push([slot,kind]),
    emit(e){
     if(e.type==='restock')p.notices++
+    if(e.type==='friendly')(p.friendly??=[]).push([e.slot,e.victim,e.damage,e.fatal])
     if(e.type==='fireHit')p.fireHits.push([e.x,e.y,e.z,e.damage,e.slot])
     if(e.type==='surge')p.surges++
     if(e.type.startsWith('howler'))p.howls.push(e.type)
@@ -238,13 +239,16 @@ test('the host relays a four-person roster and preserves sparse seat numbers aft
  for(const side of [host,guest])assert.deepEqual(side.names,['Host','One','','Three'])
 })
 
-test('each human can pick two distinct packs independently across each break and calm',async()=>{
+test('each human can pick one pack per wave independently across the break and calm',async()=>{
  const {host,guest,step}=await pair({preparing:true})
  const {shotgun,rifle}=ZGame.supplyPacks
  const pick=(p,wave,kind)=>p.game.action('supply',{wave,kind})
  step(4)
  assert.equal(guest.game.noSupply,false)
  pick(host,1,'shotgun')
+ step(6)
+ assert.deepEqual([...guest.game.squad[0].supplyPicks],['shotgun'])
+ assert.equal(guest.game.p.supplyWave,0)
  pick(guest,1,'rifle')
  assert.equal(guest.game.p.rounds,0,'the guest must wait for host approval')
  step(6)
@@ -265,9 +269,10 @@ test('each human can pick two distinct packs independently across each break and
  step(6)
  for(const p of [host,guest]){
   const [a,b]=p.game.squad
-  assert.deepEqual([...a.supplyPicks],['shotgun','rifle'])
-  assert.deepEqual([...b.supplyPicks],['rifle','shotgun'])
-  for(const m of [a,b])assert.deepEqual([m.shells,m.rounds,m.wood,m.flashbang],[shotgun,rifle,1,0])
+  assert.deepEqual([...a.supplyPicks],['shotgun'])
+  assert.deepEqual([...b.supplyPicks],['rifle'])
+  assert.deepEqual([a.shells,a.rounds,a.wood,a.flashbang],[shotgun,0,1,0])
+  assert.deepEqual([b.shells,b.rounds,b.wood,b.flashbang],[0,rifle,1,0])
  }
  host.game.prepLeft=0;host.game.t=ZGame.WAVE_SECONDS
  step(6)
@@ -281,9 +286,10 @@ test('each human can pick two distinct packs independently across each break and
  step(6)
  for(const p of [host,guest]){
   const [a,b]=p.game.squad
-  assert.deepEqual([a.supplyWave,a.grenade,a.flashbang],[2,2,2])
-  assert.deepEqual([b.supplyWave,b.grenade,b.flashbang],[2,2,2])
-  assert.deepEqual([...b.supplyPicks],['flashbang','grenade'])
+  assert.deepEqual([a.supplyWave,a.grenade,a.flashbang],[2,2,0])
+  assert.deepEqual([b.supplyWave,b.grenade,b.flashbang],[2,1,2])
+  assert.deepEqual([...a.supplyPicks],['grenade'])
+  assert.deepEqual([...b.supplyPicks],['flashbang'])
  }
  host.game.t=ZGame.WAVE_CYCLE+ZGame.WAVE_SECONDS
  step(6)
@@ -292,9 +298,25 @@ test('each human can pick two distinct packs independently across each break and
  for(const p of [host,guest]){
   const [a,b]=p.game.squad
   assert.deepEqual([a.supplyWave,a.wood,a.ammo],[3,4,7])
-  assert.deepEqual([b.supplyWave,b.wood,b.ammo,b.shells,b.rounds],[3,1,19,shotgun+3,rifle+2])
+  assert.deepEqual([b.supplyWave,b.wood,b.ammo,b.shells,b.rounds],[3,1,19,3,rifle+2])
   assert.deepEqual([...b.supplyPicks],['ammo'])
  }
+})
+
+test('the guest dismisses the tray on tap and waits for the host before receiving a pack',async()=>{
+ const {host,guest,step}=await pair({preparing:true})
+ step(6)
+ const g=guest.game
+ g.action('supply',{wave:1,kind:'wood'})
+ assert.equal(g.pendingSupply.wave,1)
+ g.action('supply',{wave:1,kind:'ammo'})
+ step(12,{},true)
+ assert.equal(g.pendingSupply.wave,1,'older snapshots cannot reopen the tray')
+ assert.equal(guest.out.flatMap(packet=>packet.commands||[]).filter(cmd=>cmd[1]==='supply').length,1)
+ assert.deepEqual([g.p.wood,g.p.supplyWave,host.game.squad[1].supplyWave],[1,0,0])
+ step(6)
+ assert.equal(g.pendingSupply,null)
+ assert.deepEqual([g.p.wood,g.p.ammo,...g.p.supplyPicks],[4,7,'wood'])
 })
 
 test('host rejects forged, out-of-phase and stale deliveries and never accepts a client quantity or slot',async()=>{
@@ -310,7 +332,7 @@ test('host rejects forged, out-of-phase and stale deliveries and never accepts a
  step(6)
  inject(grenade)
  assert.ok(host.game.squad.every(m=>!m.supplyWave&&m.grenade===1))
- inject({...grenade,wave:2,slot:0,count:99},{kind:'grenade',wave:2})
+ inject({...grenade,wave:2,slot:0,count:99},{kind:'grenade',wave:2},{kind:'flashbang',wave:2})
  step(6)
  for(const p of [host,guest]){
   const [a,b]=p.game.squad
@@ -344,7 +366,7 @@ test('a local pick during recruitment does not use an online supply or alter CPU
  for(const p of [host,guest])assert.ok(p.game.squad.every(m=>!m.supplyWave&&m.wood===1))
 })
 
-test('host issues and syncs two distinct supplies to every CPU without spending a human pick',async()=>{
+test('host issues and syncs one supply to every CPU without spending a human pick',async()=>{
  const {host,guest,step}=await pair({cpu:true,preparing:true})
  for(const wave of [1,2]){
   if(wave===2){
@@ -360,9 +382,8 @@ test('host issues and syncs two distinct supplies to every CPU without spending 
    for(const m of bots){
     assert.ok(m.cpu)
     assert.equal(m.supplyWave,wave)
-    assert.equal(m.supplyPicks.length,2)
-    assert.equal(new Set(m.supplyPicks).size,2)
-    assert.ok(m.supplyPicks.every(kind=>Object.hasOwn(ZGame.supplyPacks,kind)))
+    assert.equal(m.supplyPicks.length,1)
+    assert.ok(Object.hasOwn(ZGame.supplyPacks,m.supplyPicks[0]))
    }
   }
   const stock=p=>p.game.squad.map(m=>[...m.supplyPicks,m.ammo,m.wood,m.rounds,m.shells,m.flashbang,m.grenade,...m.arsenal])
@@ -1788,6 +1809,27 @@ test('guest ammo gifts update both inventories on both peers exactly once',async
    const [recipient,donor]=game.squad
    assert.deepEqual([recipient[key],donor[key]],[1,1])
    assert.deepEqual([...recipient.arsenal],['axe','pistol'])
+  }
+ }
+})
+
+test('friendly fire reports actual pistol damage and only flags a down at zero HP on both peers',async()=>{
+ for(const hp of [100,22]){
+  const {host,guest,step}=await pair()
+  step(12)
+  const g=host.game
+  Object.assign(g.squad[0],{x:0,z:6})
+  Object.assign(g.squad[1],{x:0,z:7.5,hp})
+  g.action('swap','pistol')
+  g.action('attack',0)
+  step(12)
+  for(const side of [host,guest]){
+   const victim=side.game.squad[1]
+   assert.deepEqual(side.friendly,[[0,1,Math.min(hp,26),hp<=26]])
+   assert.equal(victim.hp,Math.max(0,hp-26))
+   assert.equal(!!victim.down,hp<=26)
+   assert.equal(victim.vaccine,1)
+   assert.notEqual(side.notice,'squadDown')
   }
  }
 })

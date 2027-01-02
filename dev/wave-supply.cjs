@@ -15,7 +15,7 @@ function at(g,seconds){
 const pick=(g,kind,wave=supplyWave(g))=>g.action('supply',{wave,kind})
 const stock=p=>[p.wood,p.ammo,p.shells,p.rounds,p.grenade,p.flashbang,[...p.arsenal]]
 
-test('each human can take up to two different packs across preparation and the first calm',()=>{
+test('each human gets one pack across preparation and the first calm',()=>{
  const g=team(),[host,guest,third,other]=g.squad
  g.prepare()
  assert.equal(supplyWave(g),1)
@@ -27,20 +27,23 @@ test('each human can take up to two different packs across preparation and the f
  assert.deepEqual(host.supplyPicks,['grenade'])
  g.select(guest)
  assert.ok(pick(g,'grenade'))
- assert.ok(pick(g,'flashbang'))
- assert.deepEqual([guest.grenade,guest.flashbang],[2,2])
- assert.deepEqual(guest.supplyPicks,['grenade','flashbang'])
+ assert.equal(pick(g,'flashbang'),false)
+ assert.deepEqual([guest.grenade,guest.flashbang],[2,0])
+ assert.deepEqual(guest.supplyPicks,['grenade'])
  assert.deepEqual(host.supplyPicks,['grenade'])
  g.select(host)
  for(let i=0;i<60*PREP_SECONDS;i++)g.tick(dt)
  assert.equal(g.prepLeft,0)
  assert.equal(supplyWave(g),1)
  assert.equal(pick(g,'grenade'),false)
- assert.ok(pick(g,'wood'))
+ assert.equal(pick(g,'wood'),false)
  assert.equal(pick(g,'rifle'),false)
- assert.deepEqual([host.wood,host.grenade,host.rounds],[4,2,0])
- assert.deepEqual(host.supplyPicks,['grenade','wood'])
- for(const p of [third,other])assert.deepEqual([p.supplyWave,p.supplyPicks],[0,[]])
+ assert.deepEqual([host.wood,host.grenade,host.rounds],[1,2,0])
+ assert.deepEqual(host.supplyPicks,['grenade'])
+ g.select(third)
+ assert.ok(pick(g,'flashbang'))
+ assert.deepEqual([third.flashbang,third.supplyPicks],[2,['flashbang']])
+ assert.deepEqual([other.supplyWave,other.supplyPicks],[0,[]])
 })
 
 test('ammo covers all three guns even when unowned and never grants or equips one',()=>{
@@ -48,6 +51,8 @@ test('ammo covers all three guns even when unowned and never grants or equips on
  assert.ok(pick(g,'ammo'))
  assert.deepEqual(stock(p),[1,19,3,2,1,0,['axe','pistol']])
  assert.equal(pick(g,'ammo'),false)
+ assert.equal(pick(g,'rifle'),false)
+ at(g,WAVE_SECONDS)
  assert.ok(pick(g,'rifle'))
  assert.deepEqual(stock(p),[1,19,3,6,1,0,['axe','pistol','rifle']])
  assert.equal(p.weapon,'axe')
@@ -65,15 +70,18 @@ test('supplies do not switch weapons, interrupt a held build or duplicate a gun 
  const job=g.holding
  assert.ok(job)
  assert.ok(pick(g,'shotgun'))
- assert.ok(pick(g,'rifle'))
+ assert.equal(pick(g,'rifle'),false)
  assert.equal(g.holding,job)
  assert.equal(p.weapon,'pistol')
- assert.deepEqual([p.shells,p.rounds],[6,4])
+ assert.deepEqual([p.shells,p.rounds],[6,0])
  g.cancelHold()
  g.prepLeft=0
  at(g,WAVE_SECONDS)
  assert.ok(pick(g,'rifle'))
+ at(g,WAVE_CYCLE+WAVE_SECONDS)
  assert.ok(pick(g,'shotgun'))
+ at(g,2*WAVE_CYCLE+WAVE_SECONDS)
+ assert.ok(pick(g,'rifle'))
  assert.deepEqual([p.shells,p.rounds],[12,8])
  assert.deepEqual(p.arsenal,['axe','pistol','shotgun','rifle'])
  assert.equal(p.weapon,'pistol')
@@ -96,7 +104,7 @@ test('break and next calm share a budget and delayed requests cannot consume new
  at(g,WAVE_CYCLE)
  assert.equal(supplyWave(g),2)
  assert.equal(pick(g,'wood',2),false)
- assert.ok(pick(g,'ammo',2))
+ assert.equal(pick(g,'ammo',2),false)
  assert.equal(pick(g,'shotgun',2),false)
  at(g,WAVE_CYCLE+WAVE_CALM)
  assert.equal(supplyWave(g),0)
@@ -118,25 +126,26 @@ test('malformed claims never grant a pack and letting a window expire grants not
  assert.deepEqual(p.supplyPicks,[])
 })
 
-test('CPU picks use a separate two-item budget with the same deadlines and inventory',()=>{
+test('CPU picks use a separate one-pack budget with the same deadlines and inventory',()=>{
  const g=team(),[host,bot]=g.squad
  bot.cpu=true
  const before=stock(host)
  g.select(bot)
  assert.ok(pick(g,'rifle'))
  assert.equal(pick(g,'rifle'),false)
- assert.ok(pick(g,'ammo'))
+ assert.equal(pick(g,'ammo'),false)
  assert.equal(pick(g,'wood'),false)
- assert.deepEqual([bot.supplyPicks,bot.rounds,bot.ammo],[['rifle','ammo'],6,19])
+ assert.deepEqual([bot.supplyPicks,bot.rounds,bot.ammo],[['rifle'],4,7])
  assert.deepEqual(stock(host),before)
  g.select(host)
  at(g,WAVE_SECONDS)
  g.select(bot)
- assert.ok(pick(g,'wood'))
  assert.equal(pick(g,'ammo',1),false)
- assert.deepEqual(bot.supplyPicks,['wood'])
  bot.down=1
  assert.equal(pick(g,'ammo'),false)
+ bot.down=0
+ assert.ok(pick(g,'wood'))
+ assert.deepEqual(bot.supplyPicks,['wood'])
 })
 
 test('closed games, downed survivors and former occupants cannot claim',()=>{

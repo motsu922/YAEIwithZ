@@ -86,21 +86,30 @@ test('drop-ins exclude solo kills and a reused seat starts fresh without changin
  const replacement=g.addMember(1)
  assert.deepEqual([host.kills,replacement.kills,g.waves.kills,g.kills],[0,0,1,2])
 })
-test('a shot wounds only the first teammate in its path and never awards a kill',()=>{
- for(const gun of ['pistol','shotgun','rifle']){
-  const {g,team:[a,b,c],events}=field(3)
+test('friendly shots deal 30% to the first teammate on the ray, without kill credit',()=>{
+ for(const [gun,damage] of [['pistol',26],['shotgun',72],['rifle',20]]){
+  const {g,time,team:[a,b,c],events}=field(3)
   Object.assign(a,{arsenal:['axe',gun],shells:2,rounds:2})
   g.action('swap',gun)
   assert.ok(g.risk(0))
   g.action('attack',0)
-  assert.equal(b.hp,0);assert.equal(b.down,1);assert.equal(b.vaccine,1)
-  assert.equal(b.turn,12)
-  assert.equal(b.biterId,null)
-  assert.equal(a.hp,100);assert.equal(c.hp,100)
-  assert.equal(g.kills,0)
-  assert.equal(a.kills,0)
-  assert.equal(events.filter(e=>e.type==='friendly').length,1)
+  assert.equal(b.hp,100-damage)
+  time(13)
+  const shots=gun==='rifle'?3:1
+  assert.deepEqual([b.hp,b.down,b.turn,b.vaccine,b.biterId],[100-shots*damage,0,0,1,null])
+  assert.deepEqual([a.hp,c.hp,g.kills,a.kills],[100,100,0,0])
+  assert.deepEqual(events.filter(e=>e.type==='friendly'),
+   Array(shots).fill({type:'friendly',slot:0,victim:1,damage,fatal:false}))
  }
+})
+test('a point-blank shotgun blast can still down a teammate without consuming a vaccine',()=>{
+ const {g,team:[a,b],events}=field()
+ Object.assign(a,{arsenal:['axe','shotgun'],shells:1})
+ b.z=a.z+.9
+ g.action('swap','shotgun');g.action('attack',0)
+ assert.deepEqual([b.hp,b.down,b.turn,b.vaccine,g.kills],[0,1,TURN_SECONDS,1,0])
+ assert.deepEqual(events.filter(e=>e.type==='friendly'),
+  [{type:'friendly',slot:0,victim:1,damage:100,fatal:true}])
 })
 test('cover, range, nearer enemies, axes and the direction of fire matter',()=>{
  for(const cause of ['tree','infected','range','behind','axe']){
@@ -116,6 +125,7 @@ test('cover, range, nearer enemies, axes and the direction of fire matter',()=>{
 })
 test('a vaccine is spent only on completed rescue, not on a tap, interruption, or duplicate help',()=>{
  const {g,time,team:[a,b,c]}=field(3)
+ b.hp=26
  g.action('swap');g.action('attack',0)
  a.vaccine=0
  assert.equal(g.revive(1),false)

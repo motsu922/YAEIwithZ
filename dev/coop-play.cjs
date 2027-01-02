@@ -308,8 +308,8 @@ async function main(){
     await page.waitForFunction(([n,w])=>{
      if(document.body.dataset.mode!=='play'||!window.live?.squad||ZGame.supplyWave(live)!==w)return false
      const bots=live.squad.filter(m=>m.cpu)
-     return bots.length===4-n&&bots.every(m=>m.supplyWave===w&&m.supplyPicks.length===2&&
-      document.querySelectorAll('#supplyRoster [data-picker="'+m.slot+'"] i[data-kind]').length===2)
+     return bots.length===4-n&&bots.every(m=>m.supplyWave===w&&m.supplyPicks.length===1&&
+      document.querySelectorAll('#supplyRoster [data-picker="'+m.slot+'"] i[data-kind]').length===1)
     },[screens.length,wave],{timeout:9000})
     const rows=await page.evaluate(()=>live.squad.map(m=>{
      const row=document.querySelector('#supplyRoster [data-picker="'+m.slot+'"]')
@@ -322,7 +322,7 @@ async function main(){
      assert.deepEqual(row.kinds,row.picks,'Visible supplies must match the inventory record for that seat')
      if(row.cpu){
       assert.match(row.name,/CPU/i)
-      assert.equal(new Set(row.picks).size,2,'Each CPU must receive two different supplies')
+      assert.equal(row.picks.length,1,'Each CPU must receive one supply')
      }else assert.deepEqual(row.picks,[],'CPU picks must not use a human choice')
     }
     return rows.map(r=>r.picks)
@@ -377,20 +377,24 @@ async function main(){
     assert.deepEqual(await p.locator('#waveSupply [data-pick]:visible').evaluateAll(
      rows=>rows.map(el=>el.dataset.pick).sort()),['ammo','flashbang','grenade','rifle','shotgun','wood'])
    }
-   await Promise.all([pick(host,'shotgun'),pick(guest,'rifle')])
-   await Promise.all([seen(guest,0,'shotgun'),seen(host,1,'rifle')])
+   stage='the host closes their own tray with one choice while the guest can still choose'
+   await pick(host,'shotgun')
+   await host.waitForSelector('#waveSupply',{state:'hidden'})
+   await seen(guest,0,'shotgun')
+   assert.ok(await guest.isVisible('#waveSupply [data-pick="rifle"]:enabled'))
+   if(rtc)assert.deepEqual(await guest.locator('#supplyRoster [data-picker] span').allTextContents(),['P1 Scout1','P2 Scout2'])
    await shot(guest,'supply')
-   stage='a second distinct supply closes choices but keeps teammate picks visible'
-   await Promise.all([pick(host,'flashbang'),pick(guest,'ammo')])
-   await Promise.all([seen(guest,0,'flashbang'),seen(host,1,'ammo')])
+   stage='one guest pick closes their tray and confirms both inventories'
+   await pick(guest,'rifle')
+   await guest.waitForSelector('#waveSupply',{state:'hidden'})
    for(const p of [host,guest]){
-    assert.equal(await p.locator('#waveSupply [data-pick]:visible').count(),0)
-    if(rtc)assert.deepEqual(await p.locator('#supplyRoster [data-picker] span').allTextContents(),['P1 Scout1','P2 Scout2'])
+    await p.waitForFunction(()=>live.squad.every(m=>m.supplyWave===1&&m.supplyPicks.length===1))
+    assert.equal(await p.isVisible('#waveSupply'),false)
     assert.deepEqual(await p.evaluate(()=>live.squad.map(m=>[
      m.supplyWave,m.supplyPicks,m.weapon,m.shells,m.rounds,m.ammo,m.flashbang
-    ])),[[1,['shotgun','flashbang'],'axe',6,0,7,2],[1,['rifle','ammo'],'axe',3,6,19,0]])
+    ])),[[1,['shotgun'],'axe',6,0,7,0],[1,['rifle'],'axe',0,4,7,0]])
    }
-   stage='supply sheet closes on both screens when combat begins'
+   stage='supply sheets stay closed when combat begins'
    await Promise.all([host,guest].map(async p=>{
     await p.waitForFunction(()=>live.t>ZGame.WAVE_CALM)
     await p.waitForSelector('#waveSupply',{state:'hidden'})
@@ -1035,13 +1039,13 @@ async function main(){
      await page.evaluate(()=>live.t=39.95)
      await page.waitForSelector('#waveTitle')
      assert.equal(await page.innerText('#clock'),'WAVE 2')
-     await page.waitForSelector('#waveSupply [data-pick="grenade"]:enabled')
+     assert.equal(await page.isVisible('#waveSupply'),false,'Break and calm share a single pack')
      await page.evaluate(()=>live.t=ZGame.WAVE_CYCLE+ZGame.WAVE_CALM)
      await page.waitForSelector('#waveSupply',{state:'hidden'})
      assert.deepEqual(await page.evaluate(()=>{
       live.action('supply',{wave:2,kind:'grenade'})
       return live.p.supplyPicks
-     }),['wood'],'A late choice cannot fill the unused second slot in combat')
+     }),['wood'],'A second choice cannot change the selected pack')
     }
    }
    async function checkWave(page,count){
@@ -1134,7 +1138,7 @@ async function main(){
    await quickSignals(host,guest)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','CPU starts before public room, no lobby flash, live 1/4, break, invite, guest joins, lobby return, CPU scores, fresh wave match, two picks per player and teammate supplies, bilingual quick signals')
+   console.log(wk?'WebKit OK:':'Edge OK:','CPU starts before public room, no lobby flash, live 1/4, break, invite, guest joins, lobby return, CPU scores, fresh wave match, one pick per player and independent tray dismissal, bilingual quick signals')
    return
   }
   if(cpu){
@@ -1542,12 +1546,22 @@ async function main(){
   await Promise.all(pages.map(p=>p.waitForSelector(nearby,{state:'detached'})))
   await follower.waitForSelector('body:not(.squadLoss):not(.squadDead) #fight')
   assert(!await follower.isVisible('#squadConfirm'))
-  stage='friendly fire and conversion'
+  stage='friendly pistol fire at full health'
   await host.evaluate(()=>{
+   // Isolate the damage check from the 35 HP and protection after a revive.
+   Object.assign(live.squad.at(-1),{hp:100,inv:0,riseLeft:0})
    live.action('swap','pistol')
-   live.action('attack',0)
   })
-  await Promise.all(pages.map(p=>p.waitForFunction(()=>live.squad.at(-1).down&&live.squad.at(-1).turn>0)))
+  for(const hp of [74,48,22,0]){
+   stage='friendly fire and conversion: '+hp+' HP'
+   await host.waitForFunction(()=>live.p.weapon==='pistol'&&!live.p.cool&&!live.p.swing)
+   await host.evaluate(()=>live.action('attack',0))
+   await Promise.all(pages.map(p=>p.waitForFunction(expected=>{
+    const victim=live.squad.at(-1)
+    return victim.hp===expected&&(expected?!victim.down&&!victim.turn:victim.down&&victim.turn>0)
+   },hp)))
+   if(hp)assert.equal(await host.locator(nearby).count(),0)
+  }
   await host.waitForSelector(nearby)
   await host.evaluate(()=>{live.squad.at(-1).turn=4.9})
   await host.waitForSelector(nearby+'.urgent .casualtyTime')

@@ -288,12 +288,18 @@ async function main(){
     stage='team barricade'
     await host.evaluate(()=>{
      live.holdForShot=false;live.enemies.length=0
-     Object.assign(live.p,{x:1.8,z:5.65,a:Math.PI,wood:1,cool:0,work:0})
+     Object.assign(live.p,{x:1.8,z:5.65,a:Math.PI,wood:4,cool:0,work:0})
     })
     await host.keyboard.down('v')
     try{
      await Promise.all(pages.map(p=>p.waitForFunction(()=>live.traps.some(b=>b.kind==='barricade'&&b.hp===ZGame.BARRICADE_HP),null,{timeout:8500})))
      await shot(host,'barricade')
+     stage='hold to reinforce the same barricade'
+     await Promise.all(pages.map(p=>p.waitForFunction(()=>live.traps.some(b=>b.kind==='barricade'&&b.reinforcements>=1&&b.max===100+60*b.reinforcements),null,{timeout:10000})))
+     await shot(host,'upgrade')
+     await Promise.all(pages.map(p=>p.waitForFunction(()=>live.traps.length===1&&live.traps[0].max===280&&
+      live.traps[0].hp===280&&live.squad[0].wood===0&&!live.squad[0].holding,null,{timeout:15000})))
+     await shot(host,'reinforced')
     }finally{await host.keyboard.up('v')}
    }
    stage='ten-minute helicopter rescue away from camp'

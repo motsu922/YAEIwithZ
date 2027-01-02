@@ -12,12 +12,13 @@ function field(team=false){
  function step(frames=1,input={}){
   for(let i=0;i<frames;i++)g.tick(dt,input,{0:input})
  }
- function build(a=0){
+ function build(a=0,keepHolding=false){
   g.p.a=a
   g.action('barricade')
   step(69)
   const b=g.traps.at(-1)
   assert.equal(b?.kind,'barricade')
+  if(!keepHolding)g.cancelHold()
   return b
  }
  return {g,step,build,events}
@@ -34,8 +35,12 @@ test('a barricade costs one wood after 1.15s and never counts as a completed sta
   assert.ok(job.progress>.97&&job.progress<1)
   assert.deepEqual([g.p.z,g.p.wood,g.traps.length,g.made],[8,2,0,0])
   step()
-  assert.equal(job.progress,1)
-  assert.equal(g.holding,null)
+  assert.equal(g.holding,job)
+  assert.equal(g.crafting,null)
+  assert.ok(g.holding.reinforcing)
+  assert.equal(g.holding.id,g.traps[0].id)
+  assert.equal(g.holding.progress,0)
+  g.cancelHold()
   assert.deepEqual([g.p.wood,g.traps.length,g.made],[1,1,0])
   assert.equal(g.traps[0].hp,BARRICADE_HP)
   assert.equal(events.filter(e=>e.type==='build').length,1)
@@ -47,6 +52,92 @@ test('a barricade costs one wood after 1.15s and never counts as a completed sta
   assert.deepEqual([g.p.wood,g.made],[0,1])
   g.action('barricade')
   assert.equal(g.holding,null)
+ }
+})
+
+test('the same hold adds 60 HP and capacity every two seconds until the builder runs out of wood',()=>{
+ for(const team of [false,true]){
+  const {g,step,build}=field(team)
+  g.p.wood=4
+  const b=build(0,true)
+  const job=g.holding
+  assert.equal(b.hp,100)
+  assert.equal(b.max,100)
+  for(let cycle=0;cycle<3;cycle++){
+   const before=100+60*cycle
+   assert.equal(g.holding,job)
+   assert.ok(job.reinforcing)
+   assert.equal(job.id,b.id)
+   assert.equal(job.duration,2)
+   assert.equal(job.progress,0)
+   step(119)
+   assert.ok(job.progress>.99&&job.progress<1)
+   assert.deepEqual([b.hp,b.max,g.p.wood],[before,before,3-cycle])
+   step()
+   assert.deepEqual([b.hp,b.max,b.reinforcements,g.p.wood],[before+60,before+60,cycle+1,2-cycle])
+  }
+  assert.equal(g.holding,null)
+  step(60)
+  assert.deepEqual([g.traps.length,b.hp,b.max,g.made],[1,280,280,0])
+  if(team)assert.equal(g.squad[1].wood,1)
+ }
+})
+
+test('releasing partway keeps the paid upgrades and a survivor facing the same barricade can resume',()=>{
+ for(const team of [false,true]){
+  const {g,step,build}=field(team)
+  const owner=g.p
+  owner.wood=3
+  const b=build(0,true)
+  step(120+119)
+  g.cancelHold()
+  step(2)
+  assert.deepEqual([owner.wood,b.hp,b.max,b.reinforcements],[1,160,160,1])
+  if(team)g.select(g.squad[1])
+  const builder=g.p
+  Object.assign(builder,{x:b.x,z:b.z+1.5,a:Math.PI})
+  g.action('barricade')
+  assert.ok(g.holding.reinforcing)
+  assert.equal(g.holding.id,b.id)
+  assert.equal(g.holding.progress,0)
+  step(119)
+  assert.deepEqual([builder.wood,b.hp,b.max],[1,160,160])
+  step()
+  assert.equal(g.holding,null)
+  assert.deepEqual([builder.wood,b.hp,b.max,b.reinforcements,g.traps.length],[0,220,220,2,1])
+  if(team)assert.equal(owner.wood,1)
+ }
+})
+
+test('a breach during reinforcement cancels work without payment or resurrecting the panel',()=>{
+ for(const team of [false,true]){
+  const {g,step,build}=field(team)
+  const b=build(0,true)
+  b.hp=40
+  g.spawn('brute',0,b.z+.85)
+  step(60)
+  assert.equal(b.hp,0)
+  assert.equal(g.holding,null)
+  g.enemies.length=0
+  step(70)
+  assert.deepEqual([g.p.wood,g.traps.length],[1,0])
+  assert.equal(g.limit(0,3),3)
+ }
+})
+
+test('a distant panel or a panel behind the builder does not capture a new placement',()=>{
+ for(const behind of [true,false]){
+  const {g,step,build}=field()
+  const first=build()
+  if(behind)g.p.a=Math.PI
+  else g.p.z=first.z-3
+  g.action('barricade')
+  assert.ok(g.holding&&!g.holding.reinforcing)
+  assert.notEqual(g.holding.id,first.id)
+  step(69)
+  assert.equal(g.traps.length,2)
+  assert.equal(g.holding,null)
+  assert.equal(first.max,100)
  }
 })
 
@@ -79,7 +170,8 @@ test('simultaneous co-op builds on the same site finish only once and charge onl
  step(69)
  assert.equal(g.traps.length,1)
  assert.deepEqual([host.wood,guest.wood],[1,1])
- assert.ok(!host.holding&&!guest.holding)
+ assert.ok(host.holding?.reinforcing&&!guest.holding)
+ assert.equal(host.holding.id,g.traps[0].id)
 })
 
 test('walking stops at either face of a rotated panel and a dodge vaults across it',()=>{
@@ -126,13 +218,16 @@ test('barricades block bites and shots, take damage without hurting attackers an
  }
 })
 
-test('the next solo night keeps the orientation, damage and collision of a surviving panel',()=>{
+test('reinforcement preserves damage and the next solo night keeps HP, capacity, orientation and collision',()=>{
  const {g,step,build}=field()
- const b=build(.63)
+ const b=build(.63,true)
  g.spawn('brute',b.x+.85*Math.sin(b.a),b.z+.85*Math.cos(b.a))
  step(60)
  assert.ok(b.hp>0&&b.hp<b.max)
  g.enemies.length=0
+ const damaged=b.hp
+ step(60)
+ assert.deepEqual([b.hp,b.max,b.reinforcements],[damaged+60,160,1])
  Object.assign(g.p,{x:.3,z:3.1})
  g.t=DAY-.01
  step()
@@ -141,6 +236,7 @@ test('the next solo night keeps the orientation, damage and collision of a survi
  const [saved]=next.traps
  assert.notEqual(saved,b)
  assert.deepEqual([saved.kind,saved.a,saved.hp],[b.kind,b.a,b.hp])
+ assert.deepEqual([saved.max,saved.reinforcements],[160,1])
  Object.assign(next.p,{x:0,z:8})
  assert.ok(Math.abs(next.limit(b.a,3)-.87)<1e-6)
 })

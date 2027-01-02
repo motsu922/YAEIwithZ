@@ -139,6 +139,60 @@ test('a guest builds nonlethal cover that blocks both peers until the enemy brea
   assert.equal(world.limit(0,3),3)
  }
 })
+test('a guest can hold through placement, release mid-upgrade and resume a damaged fence',async()=>{
+ const {host,guest,step}=await pair()
+ Object.assign(host.game.squad[0],{x:-4,z:7})
+ Object.assign(host.game.squad[1],{x:0,z:7,a:0,wood:3})
+ step(12)
+ guest.game.action('barricade')
+ const job=guest.game.holding
+ step(84)
+ assert.equal(guest.game.holding,job)
+ assert.ok(job.reinforcing)
+ assert.equal(job.duration,2)
+ for(const {game:g} of [host,guest]){
+  assert.equal(g.traps.length,1)
+  assert.equal(g.traps[0].id,job.id)
+  assert.equal(g.traps[0].reinforcements,0)
+  assert.equal(g.squad[1].wood,2)
+ }
+ host.game.traps[0].hp-=20
+ step(132)
+ assert.equal(guest.game.holding,job)
+ guest.game.cancelHold()
+ step(150)
+ for(const {game:g} of [host,guest]){
+  const [b]=g.traps
+  assert.equal(g.squad[1].holding,null)
+  assert.deepEqual([b.hp,b.max,b.reinforcements,g.squad[1].wood],[140,160,1,1])
+ }
+ guest.game.action('barricade')
+ step(12)
+ assert.equal(guest.game.holding.id,job.id)
+ assert.ok(guest.game.holding.reinforcing)
+ step(120)
+ for(const {game:g} of [host,guest]){
+  const [b]=g.traps
+  assert.equal(g.traps.length,1)
+  assert.equal(g.squad[1].holding,null)
+  assert.deepEqual([b.hp,b.max,b.reinforcements,g.squad[1].wood],[200,220,2,0])
+ }
+})
+
+test('a stalled uplink stops further reinforcement spending',async()=>{
+ const {host,guest,step}=await pair({publicMatch:true})
+ Object.assign(host.game.squad[0],{x:-4,z:7})
+ Object.assign(host.game.squad[1],{x:0,z:7,a:0,wood:5})
+ step(12)
+ guest.game.action('barricade')
+ step(84)
+ assert.ok(guest.game.holding.reinforcing)
+ step(240,null,true)
+ assert.equal(host.game.squad[1].holding,null)
+ assert.equal(host.game.squad[1].wood,4)
+ assert.equal(host.game.traps[0].max,100)
+})
+
 test('guest sees every elite, locked approach, pack and noninfectious down',async()=>{
  const {host,guest,step}=await pair()
  const g=host.game

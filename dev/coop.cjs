@@ -225,23 +225,25 @@ test('a rescue started seven seconds after the bite still clears the camera targ
  time(200)
  assert.ok(!b.eliminated&&!b.feral&&!b.turn)
 })
-test('a mutant lasts fifteen combat seconds, then vanishes with no drops, credit or blocking body',()=>{
+test('a pending conversion delays the break until the mutant expires, with no drops, kill or blocking body',()=>{
  const {g,time,team:[a,b],events}=field()
- g.t=29;a.inv=60
- Object.assign(b,{hp:0,down:1,turn:.01})
+ g.t=WAVE_SECONDS-1/60;a.inv=60
+ Object.assign(b,{hp:0,down:1,turn:.5})
  a.vaccine=1
+ time(29)
+ assert.ok(b.turn>0&&!b.feral)
+ assert.equal(g.waves.breakLeft,0)
+ assert.equal(g.waves.quiet,false)
+ assert.equal(g.enemies.length,0)
  time(1)
  const e=g.enemies.find(m=>m.feralSlot===b.slot)
+ assert.equal(e.feralLeft,FERAL_SECONDS)
  e.stun=50
  const before=g.items.slice()
- time(59)
- const atBoundary=e.feralLeft
- assert.equal(g.waves.breakLeft,WAVE_BREAK)
- time(WAVE_BREAK*60)
- assert.ok(g.waves.calm)
- time(WAVE_CALM*60-1)
- assert.equal(e.feralLeft,atBoundary)
- time(FERAL_SECONDS*60-59)
+ time(FERAL_SECONDS*60-1)
+ assert.equal(g.waves.cleared,0)
+ assert.equal(g.waves.breakLeft,0)
+ assert.equal(g.waves.quiet,false)
  assert.ok(g.enemies.includes(e))
  time(1)
  assert.ok(!g.enemies.includes(e))
@@ -251,11 +253,37 @@ test('a mutant lasts fifteen combat seconds, then vanishes with no drops, credit
  assert.equal(g.kills,0)
  assert.deepEqual(g.items,before)
  assert.equal(events.filter(e=>e.type==='contained'&&e.victim===1).length,1)
- // Isolate placement from other live attackers still in the clearing.
- g.enemies.length=0
+ time(1)
+ assert.equal(g.waves.cleared,1)
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ assert.equal(g.waves.score,500)
  Object.assign(b,{x:a.x,z:a.z+1.06})
  g.action('barricade')
  assert.equal(g.holding?.key,'barricade')
+})
+test('a hound victim cannot deadlock a wave, but an active injection may finish past the rescue window',()=>{
+ for(const rescuing of [false,true]){
+  const {g,time,team:[medic,patient]}=field()
+  g.t=WAVE_SECONDS-1/60
+  Object.assign(patient,{hp:0,down:1,turn:0})
+  medic.vaccine=Number(rescuing)
+  time(TURN_SECONDS*60)
+  assert.ok(g.waves.overtime)
+  assert.equal(patient.feral,0)
+  if(rescuing){
+   assert.ok(g.revive(patient.slot))
+   time(179)
+   assert.ok(g.waves.overtime&&patient.rescue>.99)
+   time(1)
+   assert.equal(patient.hp,35)
+  }
+  time(1)
+  assert.equal(g.waves.breakLeft,WAVE_BREAK)
+  assert.equal(g.waves.cleared,1)
+  assert.equal(patient.eliminated,0)
+  assert.equal(patient.down,Number(!rescuing))
+  assert.equal(medic.vaccine,0)
+ }
 })
 test('a transformed guest leaving preserves the threat without linking it to a replacement player',()=>{
  const {g,time,team:[a,b],events}=field()

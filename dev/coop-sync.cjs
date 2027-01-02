@@ -1140,7 +1140,78 @@ test('CPU fills nonconsecutive vacancies up to four and never waits for a bot ac
  }
 })
 
-test('both screens follow a three-second vaccine rescue and the rise during intermission',async()=>{
+test('a remaining walker keeps the wave active on both screens until a guest kills it',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game
+ Object.assign(g.squad[0],{x:-3,z:6})
+ Object.assign(g.squad[1],{x:0,z:6,a:0})
+ const last=g.spawn('walker',0,9)
+ g.t=ZGame.WAVE_SECONDS-1/60
+ step(12)
+ assert.ok(last.z<9,'the remaining walker keeps advancing')
+ last.stun=15
+ for(const {game} of [host,guest])game.action('supply',{wave:2,kind:'wood'})
+ step(ZGame.WAVE_BREAK*60+6)
+ for(const {game} of [host,guest]){
+  const w=game.waves
+  assert.ok(game.t>ZGame.WAVE_CYCLE)
+  assert.deepEqual([w.number,w.remaining,w.breakLeft,w.cleared,w.score],[1,0,0,0,0])
+  assert.ok(!w.quiet)
+  assert.equal(game.enemies.length,1)
+  assert.equal(game.enemies[0].id,last.id)
+  assert.equal(ZGame.supplyWave(game),0)
+  assert.ok(game.squad.every(m=>!m.supplyWave&&m.wood===1))
+ }
+ guest.game.action('swap','pistol')
+ step(6)
+ guest.game.action('attack',0)
+ step(6)
+ for(const {game} of [host,guest]){
+  const w=game.waves
+  assert.ok(!game.enemies.some(e=>!e.dead),'the finishing shot does not summon another attacker')
+  assert.equal(game.squad[1].kills,1)
+  assert.deepEqual([w.number,w.breakLeft,w.cleared,w.score],[1,ZGame.WAVE_BREAK,1,600])
+  assert.equal(ZGame.supplyWave(game),2)
+ }
+ guest.game.action('supply',{wave:2,kind:'wood'})
+ step(ZGame.WAVE_BREAK*60-12)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.breakLeft,1)
+  assert.equal(game.squad[1].wood,4)
+ }
+ step(12)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.number,2)
+  assert.equal(game.waves.breakLeft,0)
+  assert.equal(game.waves.score,600)
+ }
+})
+
+test('a mutation at the end of a wave delays both supply trays until the infected is gone',async()=>{
+ const {host,guest,step}=await pair()
+ step(12)
+ const g=host.game
+ Object.assign(g.squad[1],{hp:0,down:1,turn:.2})
+ g.t=ZGame.WAVE_SECONDS-1/60
+ step(18)
+ for(const {game} of [host,guest]){
+  assert.ok(game.squad[1].feral)
+  assert.ok(game.enemies.some(e=>e.feralSlot===1))
+  assert.equal(game.waves.breakLeft,0)
+  assert.equal(ZGame.supplyWave(game),0)
+ }
+ g.enemies.find(e=>e.feralSlot===1).feralLeft=.05
+ step(9)
+ for(const {game} of [host,guest]){
+  assert.equal(game.waves.breakLeft,ZGame.WAVE_BREAK)
+  assert.equal(game.waves.cleared,1)
+  assert.equal(ZGame.supplyWave(game),2)
+  assert.equal(game.kills,0)
+ }
+})
+
+test('both screens wait for the three-second vaccine rescue before offering supplies',async()=>{
  for(const medic of [0,1]){
   const {host,guest,step}=await pair()
   step(12)
@@ -1149,6 +1220,11 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
   Object.assign(host.game.squad[medic],{x:0,z:6})
   Object.assign(host.game.squad[patient],{x:1,z:6,hp:0,down:1,turn:12})
   step(6)
+  for(const world of worlds){
+   assert.equal(world.waves.breakLeft,0)
+   assert.equal(ZGame.supplyWave(world),0)
+   assert.ok(world.squad[patient].turn>11&&world.squad[patient].turn<12)
+  }
   if(medic){
    // A remote move cancels the injection without spending the dose.
    helper.api.revive(patient)
@@ -1161,15 +1237,17 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
     assert.equal(world.squad[medic].vaccine,1)
    }
   }
+  const remaining=host.game.squad[patient].turn
   helper.api.revive(patient)
   step(179)
   for(const world of worlds){
-   assert.ok(world.waves.breakLeft>0)
+   assert.equal(world.waves.breakLeft,0)
+   assert.equal(ZGame.supplyWave(world),0)
    assert.equal(world.p.slot,medic)
    assert.equal(world.squad[medic].vaccine,1)
    assert.equal(world.squad[medic].reviving,patient)
    const m=world.squad[patient]
-   assert.equal(m.turn,12)
+   assert.ok(Math.abs(m.turn-remaining)<.001,'the injection pauses the mutation timer on both screens')
    assert.equal(m.hp,0)
    assert.ok(m.rescue>.97&&m.rescue<1)
   }
@@ -1193,7 +1271,12 @@ test('both screens follow a three-second vaccine rescue and the rise during inte
    for(const world of worlds)assert.ok(world.squad[patient].riseLeft>0)
    step(6)
   }
-  for(const world of worlds)assert.equal(world.squad[patient].riseLeft,0)
+  for(const world of worlds){
+   assert.equal(world.squad[patient].riseLeft,0)
+   assert.equal(world.waves.cleared,1)
+   assert.ok(world.waves.breakLeft>=ZGame.WAVE_BREAK-1)
+   assert.equal(ZGame.supplyWave(world),2)
+  }
  }
 })
 
@@ -1643,6 +1726,7 @@ test('the late pack and its sound cue cross the network once per wave, from the 
  const g=host.game
  for(const m of g.squad)m.inv=300
  for(const n of [0,1]){
+  g.enemies.length=0
   const at=n*ZGame.WAVE_CYCLE+ZGame.SURGE_AT
   g.t=at-.22
   step(6)
@@ -1707,6 +1791,9 @@ test('each new wave refills only picked sites on both screens',async()=>{
   g.t=ZGame.WAVE_CYCLE*(wave-1)+ZGame.WAVE_SECONDS-.15
   step(6)
   assert.equal(guest.game.items.length,initial-1)
+  // Discard the attack generated by the time jump before testing the refill.
+  g.enemies.length=0
+  g.t=ZGame.WAVE_CYCLE*(wave-1)+ZGame.WAVE_SECONDS-1/60
   step(9)
   assert.equal(g.items.length,initial)
   const current=g.items.find(i=>i.x===box.x&&i.z===box.z)
@@ -1943,6 +2030,8 @@ test('both peers see the quiet opening, rush, supplies and score past ten minute
  g.t=29.8
  step(6)
  assert.equal(guest.game.items.length,0)
+ g.enemies.length=0
+ g.t=ZGame.WAVE_SECONDS-1/60
  step(24)
  const items=game=>Array.from(game.items,i=>[i.id,i.kind])
  assert.ok(g.items.length>0)

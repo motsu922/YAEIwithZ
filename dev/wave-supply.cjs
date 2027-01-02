@@ -94,6 +94,9 @@ test('break and next calm share a budget and delayed requests cannot consume new
  assert.equal(supplyWave(g),0)
  assert.equal(pick(g,'grenade',1),false)
  at(g,WAVE_SECONDS)
+ assert.equal(supplyWave(g),0)
+ assert.equal(pick(g,'wood',2),false)
+ g.enemies.length=0;g.tick(dt)
  assert.equal(supplyWave(g),2)
  assert.equal(pick(g,'flashbang',1),false)
  assert.equal(pick(g,'ammo',3),false)
@@ -108,6 +111,7 @@ test('break and next calm share a budget and delayed requests cannot consume new
  assert.equal(pick(g,'shotgun',2),false)
  at(g,WAVE_CYCLE+WAVE_CALM)
  assert.equal(supplyWave(g),0)
+ g.enemies.length=0
  at(g,WAVE_CYCLE+WAVE_SECONDS)
  assert.ok(pick(g,'wood',3))
  assert.deepEqual([p.supplyWave,p.supplyPicks],[3,['wood']])

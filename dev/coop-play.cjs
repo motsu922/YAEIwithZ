@@ -302,6 +302,7 @@ async function main(){
    assert.equal(await page.textContent('#vaccine b'),'×1')
   }
   const marker=id=>'#squadCasualties > .casualty[data-slot="'+id+'"]'
+  const vaccineFor=id=>marker(id)+' button.casualtyRevive'
   async function cpuSupplies(screens,wave){
    stage='WAVE '+wave+' CPU supply picks on '+screens.length+' screen(s)'
    const selections=await Promise.all(screens.map(async page=>{
@@ -399,6 +400,63 @@ async function main(){
     await p.waitForFunction(()=>live.t>ZGame.WAVE_CALM)
     await p.waitForSelector('#waveSupply',{state:'hidden'})
     assert.equal(await p.locator('#waveSupply [data-pick]:visible').count(),0)
+   }))
+  }
+  async function waveOvertime(host,guest){
+   stage='WAVE 1 stays live after 30 seconds with one infected remaining'
+   const finish=await host.evaluate(()=>{
+    const [self,friend]=live.squad
+    Object.assign(self,{x:.3,z:3.1,y:0,inv:60})
+    Object.assign(friend,{x:.3,z:4.1,y:0,inv:60})
+    live.fire=50
+    live.enemies.length=0
+    const last=live.spawn('walker',self.x+1.1,self.z)
+    last.stun=60
+    const end=live.waves.origin+ZGame.WAVE_SECONDS
+    live.t=Math.max(live.t,end-1/60)
+    return end
+   })
+   const overtime=async status=>Promise.all([host,guest].map(async page=>{
+    await page.waitForFunction(([end,status])=>{
+     const w=live.waves,patient=live.squad[1]
+     if(live.t<end+1||w.remaining!==0)return false
+     if(status==='enemy')return live.enemies.some(e=>!e.dead)
+     return !live.enemies.some(e=>!e.dead)&&patient.down&&
+      (status==='injecting'?patient.rescue>0:!patient.rescue)
+    },[finish,status])
+    assert.ok(await page.evaluate(()=>{
+     const w=live.waves
+     return w.number===1&&!w.quiet&&w.breakLeft===0&&w.cleared===0&&w.score===100*w.kills&&
+      !ZGame.supplyWave(live)&&!document.querySelector('#objective.intermission')
+    }),status+' must keep both screens in combat without a clear bonus')
+    assert(await page.isHidden('#waveSupply'))
+   }))
+   await overtime('enemy')
+   await shot(host,'wave-overtime')
+   stage='a downed teammate still prevents the break after the last kill'
+   await host.evaluate(()=>{
+    Object.assign(live.squad[1],{hp:0,down:1,turn:ZGame.TURN_SECONDS,inv:0,lantern:false})
+    live.action('grenade')
+   })
+   await overtime('down')
+   await host.tap(vaccineFor(1)+':enabled')
+   await overtime('injecting')
+   stage='revival starts a full ten-second break and opens both WAVE 2 trays'
+   await Promise.all([host,guest].map(async page=>{
+    await page.waitForFunction(()=>live.squad[1].hp===35&&live.waves.breakLeft>0)
+    await page.waitForSelector('#waveSupply [data-pick="wood"]:enabled')
+    assert.ok(await page.evaluate(end=>{
+     const w=live.waves
+     return w.number===1&&w.cleared===1&&w.kills===1&&w.score===600&&w.quiet&&
+      w.origin+ZGame.WAVE_SECONDS>=end+1+ZGame.REVIVE_SECONDS-1e-6&&
+      ZGame.supplyWave(live)===2&&!!document.querySelector('#objective.intermission')
+    },finish))
+   }))
+   const began=await host.evaluate(()=>live.waves.origin+ZGame.WAVE_SECONDS)
+   await Promise.all([host,guest].map(async page=>{
+    await page.waitForFunction(()=>live.waves.number===2,null,{timeout:45000})
+    assert.ok(await page.evaluate(t=>live.t>=t+10-1e-6&&live.waves.cleared===1&&
+     !live.waves.breakLeft&&live.waves.calm>0, began),'The next wave must wait ten seconds from the actual clear')
    }))
   }
   async function quickSignals(host,guest){
@@ -679,7 +737,8 @@ async function main(){
    // wiping the team so a stale snapshot cannot pass as a fresh result.
    await host.evaluate(n=>{
     live.enemies.length=0
-    live.t=live.waves.origin+(n-1)*ZGame.WAVE_CYCLE+ZGame.WAVE_SECONDS-.1
+    // The next tick crosses the boundary without spawning a skipped rush.
+    live.t=live.waves.origin+(n-1)*ZGame.WAVE_CYCLE+ZGame.WAVE_SECONDS-1/60
    },completed)
    await Promise.all(pages.map(p=>p.waitForFunction(n=>live.waves?.cleared===n&&live.waves.number===n&&live.waves.breakLeft>0&&
     document.querySelector('#objective.intermission:not(.surge)')&&document.querySelector('#waveTitle').hidden&&
@@ -1025,7 +1084,8 @@ async function main(){
      // Cross one real boundary and make inventory carry-over detectable.
      for(const m of live.squad)m.inv=120
      live.p.wood=55
-     live.t=29.98
+     live.enemies.length=0
+     live.t=live.waves.origin+ZGame.WAVE_SECONDS-1/60
     })
     await page.waitForFunction(()=>live.waves.cleared===1&&live.waves.breakLeft>0)
     await cpuSupplies([page],2)
@@ -1036,11 +1096,11 @@ async function main(){
      stage='WAVE 2 break reopens supply choices only for the upcoming wave'
      await page.tap('#waveSupply [data-pick="wood"]:enabled')
      await page.waitForFunction(()=>live.p.supplyWave===2&&live.p.supplyPicks[0]==='wood')
-     await page.evaluate(()=>live.t=39.95)
+     await page.evaluate(()=>live.t=live.waves.origin+ZGame.WAVE_CYCLE-.05)
      await page.waitForSelector('#waveTitle')
      assert.equal(await page.innerText('#clock'),'WAVE 2')
      assert.equal(await page.isVisible('#waveSupply'),false,'Break and calm share a single pack')
-     await page.evaluate(()=>live.t=ZGame.WAVE_CYCLE+ZGame.WAVE_CALM)
+     await page.evaluate(()=>live.t=live.waves.origin+ZGame.WAVE_CYCLE+ZGame.WAVE_CALM)
      await page.waitForSelector('#waveSupply',{state:'hidden'})
      assert.deepEqual(await page.evaluate(()=>{
       live.action('supply',{wave:2,kind:'grenade'})
@@ -1136,9 +1196,10 @@ async function main(){
     assert.ok(await p.isHidden('#squadLobby'))
    }
    await quickSignals(host,guest)
+   await waveOvertime(host,guest)
    await checkPeers([1,1])
    assert.deepEqual(errors,[])
-   console.log(wk?'WebKit OK:':'Edge OK:','CPU starts before public room, no lobby flash, live 1/4, break, invite, guest joins, lobby return, CPU scores, fresh wave match, one pick per player and independent tray dismissal, bilingual quick signals')
+   console.log(wk?'WebKit OK:':'Edge OK:','CPU starts before public room, no lobby flash, live 1/4, break, invite, guest joins, lobby return, CPU scores, fresh wave match, one pick per player and independent tray dismissal, bilingual quick signals, overtime through last kill and revival, full break')
    return
   }
   if(cpu){
@@ -1322,6 +1383,7 @@ async function main(){
   assert.equal(await guest.textContent(distant+' b'),'P1')
   await guest.waitForFunction(sel=>document.querySelector(sel+' .casualtyMeters')?.textContent==='22 m',distant)
   assert(await guest.isHidden(distant+' .casualtyTime'))
+  assert(await guest.isHidden(vaccineFor(0)),'An offscreen casualty must not offer a remote injection')
   assert(await guest.locator(distant).evaluate(el=>{
    const r=el.getBoundingClientRect(),box=el.parentElement.getBoundingClientRect()
    const arrow=el.querySelector('.casualtyArrow').getBoundingClientRect()
@@ -1517,20 +1579,34 @@ async function main(){
   await host.waitForSelector('#squadStrip .down')
   assert.equal(await host.locator('#squadStrip .down .squadAmmo').count(),0)
   const nearby=marker(recipient)
+  const injection=vaccineFor(recipient)
   await host.waitForSelector(nearby+' .casualtyTime')
+  await host.waitForSelector(injection+':enabled')
   assert.equal(await host.textContent(nearby+' b'),'P'+(recipient+1))
   assert.match(await host.textContent(nearby+' .casualtyTime'),/^(?:[1-9]|1[012])s$/)
+  assert.match(await host.getAttribute(injection,'aria-label'),/ワクチンで復活/)
+  assert(await host.locator(injection).evaluate(button=>{
+   const r=button.getBoundingClientRect()
+   const time=button.closest('.casualty').querySelector('.casualtyTime').getBoundingClientRect()
+   const apart=r.right<=time.left||r.left>=time.right||r.bottom<=time.top||r.top>=time.bottom
+   return apart&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+    button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))
+  }),'The patient’s vaccine action must be tappable without covering the countdown')
   assert.equal(await follower.locator(nearby).count(),0,'The victim should not see their own rescue marker')
+  assert.equal(await follower.locator('button.casualtyRevive:visible').count(),0)
   await shot(host,'down-near')
-  stage='revival'
+  stage='tap the casualty’s vaccine button to revive'
   await follower.tap('#squadDeadLeave')
   await follower.waitForSelector('#squadConfirm')
   await host.evaluate(()=>{live.squad.at(-1).turn=2.6})
-  await host.tap('#squadRevive')
+  await host.tap(injection)
   await host.waitForSelector(nearby+'.rescuing')
   assert.equal(await host.locator(nearby+'.urgent').count(),0)
+  assert(await host.isDisabled(injection))
+  assert.match(await host.textContent(injection),/[1-3]s.*\d+%/)
   const pausedAt=await host.evaluate(()=>live.squad.at(-1).turn)
   assert.ok(pausedAt>0&&pausedAt<3)
+  assert.equal(await host.innerText(nearby+' .casualtyTime'),Math.ceil(pausedAt)+'s')
   await Promise.all(pages.map(p=>p.waitForFunction(id=>{
    const m=live.squad.find(m=>m.slot===id)
    return !m.hp&&m.rescue>0&&m.rescue<1
@@ -1544,6 +1620,7 @@ async function main(){
   },recipient)))
   await follower.waitForSelector('#squadWatch',{state:'hidden'})
   await Promise.all(pages.map(p=>p.waitForSelector(nearby,{state:'detached'})))
+  assert(await host.isHidden(injection))
   await follower.waitForSelector('body:not(.squadLoss):not(.squadDead) #fight')
   assert(!await follower.isVisible('#squadConfirm'))
   stage='friendly pistol fire at full health'
@@ -1565,6 +1642,8 @@ async function main(){
   await host.waitForSelector(nearby)
   await host.evaluate(()=>{live.squad.at(-1).turn=4.9})
   await host.waitForSelector(nearby+'.urgent .casualtyTime')
+  await host.waitForSelector(injection+':disabled')
+  assert.match(await host.getAttribute(injection,'aria-label'),/ワクチンが必要/)
   await host.evaluate(()=>{live.squad.at(-1).turn=.5})
   await Promise.all(pages.map(p=>p.waitForFunction(id=>live.squad.at(-1).feral&&live.enemies.some(e=>e.feralSlot===id),recipient)))
   await Promise.all(pages.map(p=>p.waitForSelector(nearby,{state:'detached'})))
@@ -1577,7 +1656,7 @@ async function main(){
   await host.evaluate(()=>{live.enemies.find(e=>e.feralSlot!=null).feralLeft=.08})
   await follower.waitForSelector('#squadWatch.dead')
   assert(await follower.isVisible('#squadDeadLeave'))
-  assert(await host.isHidden('#squadRevive'))
+  assert(await host.isHidden(injection))
   await endless(host)
   stage='shared wave score'
   await shot(host,'team-waves')

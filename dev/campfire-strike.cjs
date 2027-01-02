@@ -155,19 +155,26 @@ test('an enemy out of reach or at another elevation cannot strike the fire',()=>
  }
 })
 
-test('the break cancels a committed attack and the next calm does not resume it',()=>{
+test('the last attacker can complete a campfire strike after the spawn timer expires',()=>{
  const {g,e,hits,step}=field({team:true,time:WAVE_SECONDS-.5})
  const before=g.fire
  step()
  assert(e.fireTarget)
  step(30)
- assert(g.waves.breakLeft>0)
- assert(!e.windup&&!e.fireTarget)
+ assert.ok(g.waves.overtime&&e.windup&&e.fireTarget)
+ // Discard other scheduled arrivals from the jump to the last half-second.
+ g.enemies=[e]
+ step(wind-30)
+ assert.equal(hits.length,1)
+ assert.equal(hits[0].damage,FIRE_HIT)
+ close(g.fire,before-(wind+1)*dt-FIRE_HIT)
+ g.action('grenade')
+ assert.ok(e.dead)
+ step()
+ assert.equal(g.waves.breakLeft,WAVE_CYCLE-WAVE_SECONDS)
  step((WAVE_CYCLE-WAVE_SECONDS)*60)
  assert(g.waves.calm>0)
- assert(!e.windup&&!e.fireTarget)
- assert.equal(hits.length,0)
- close(g.fire,before-(31+(WAVE_CYCLE-WAVE_SECONDS)*60)*dt)
+ assert.equal(hits.length,1)
 })
 
 test('solo preparation permits movement and bursts, without advancing survival or attracting enemies',()=>{

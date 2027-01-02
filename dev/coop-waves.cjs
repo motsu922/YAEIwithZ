@@ -126,12 +126,15 @@ test('late joins and disconnects resize the next wave, while a downed teammate s
  g.squad=g.squad.filter(m=>m.slot!==1)
  wave(38,4) // Two active seats, one ordinary group plus its extra walkers.
  g.squad=g.squad.filter(m=>m.slot===0)
- wave(44,0) // The last player keeps all 16 existing enemies through the break.
- // Make room under the solo seat's 15-body limit for the next scout.
+ wave(44,0) // Losing a seat cannot remove the remaining attackers.
  assert.equal(g.enemies.length,16)
- g.enemies.splice(0,2)
- wave(49,0) // WAVE 2 starts with its own calm
- wave(53,1)
+ assert.ok(g.waves.overtime)
+ g.enemies.length=0
+ g.tick(dt)
+ assert.equal(g.waves.breakLeft,10)
+ const start=g.waves.origin+WAVE_CYCLE
+ wave(start,0)
+ wave(start+WAVE_CALM,1)
 })
 
 test('normal waves fill only the remaining slots up to 15 per member and never cull on disconnect',()=>{

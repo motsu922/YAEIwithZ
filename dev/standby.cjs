@@ -1,7 +1,7 @@
 // node --test dev/standby.cjs
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
-const {start,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,RESTOCK,WAVE_CALM,SURGE_AT,dist}=require('../simulation.js')
+const {start,WAVE_SECONDS,WAVE_BREAK,WAVE_CYCLE,RESTOCK,WAVE_CALM,SURGE_AT,dist,supplyWave}=require('../simulation.js')
 const dt=1/60
 function field(events=[]){
  const g=start([],502,e=>events.push(e))
@@ -159,7 +159,7 @@ test('completion credits and restocks once before a ten-second break, followed b
  }
 })
 
-test('a break allows rescue, movement and barricade reinforcement while infection is paused',()=>{
+test('the break and supplies wait for a rescue while movement and barricade work continue',()=>{
  const g=field(),[medic,patient,worker,scout]=g.squad
  Object.assign(medic,{x:0,z:6,vaccine:1})
  Object.assign(patient,{x:0,z:7.5,hp:0,down:1,turn:1})
@@ -167,17 +167,24 @@ test('a break allows rescue, movement and barricade reinforcement while infectio
  Object.assign(scout,{x:-5,z:6})
  g.t=WAVE_SECONDS-dt
  g.tick(dt)
- assert.equal(g.waves.breakLeft,WAVE_BREAK)
- assert.equal(patient.turn,1)
+ assert.equal(g.waves.breakLeft,0)
+ assert.equal(supplyWave(g),0)
+ const remaining=patient.turn
+ assert.ok(remaining>0&&remaining<1)
  assert.equal(g.revive(patient.slot),true)
  g.select(worker)
  g.action('barricade')
  g.select(medic)
  for(let frame=0;frame<200;frame++){
   g.tick(dt,{},{3:{x:-1}})
-  if(patient.down)assert.equal(patient.turn,1)
+  if(patient.down){
+   assert.equal(patient.turn,remaining)
+   assert.equal(supplyWave(g),0)
+   assert.equal(g.waves.breakLeft,0)
+  }
  }
- assert.ok(g.waves.breakLeft>0)
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ assert.equal(supplyWave(g),2)
  assert.equal(patient.hp,35)
  assert.equal(patient.eliminated,0)
  assert.equal(medic.vaccine,0)
@@ -200,31 +207,91 @@ test('gunfire and the perimeter patrol cannot summon enemies during the break',(
  assert.deepEqual(events.filter(e=>['roar','surge'].includes(e.type)),[])
 })
 
-test('breaks interrupt old bites and elite attacks and replenish depleted sites quietly',()=>{
+test('the last bite and elite cast resolve at 30s and supplies wait for the final kill',()=>{
  const events=[],g=field(events)
  const p=g.p
- g.t=30-dt
+ Object.assign(p,{x:0,z:7})
+ g.t=WAVE_SECONDS-dt
  const site=g.items.shift(),kept=g.items.slice()
  const walker=g.spawn('walker',p.x,p.z+1)
  Object.assign(walker,{victim:0,windup:.001})
- const acid=g.spawn('spitter',p.x+1,p.z+1)
- Object.assign(acid,{cast:.001,aimX:p.x,aimZ:p.z})
+ const acid=g.spawn('spitter',p.x+3,p.z)
+ Object.assign(acid,{hp:80,cast:.001,aimX:p.x,aimZ:p.z})
  events.length=0
- step(g,WAVE_BREAK*60+WAVE_CALM*60)
- assert.ok(g.waves.calm>0)
+ g.tick(dt)
+ assert.equal(g.waves.remaining,0)
+ assert.equal(g.waves.quiet,false)
+ assert.equal(g.waves.cleared,0)
+ assert.equal(p.vaccine,0)
+ assert.ok(p.hp<65)
+ assert.equal(events.filter(e=>e.type==='spitterBurst').length,1)
+ g.action('swap','pistol')
+ g.action('attack',0)
+ assert.ok(walker.dead)
+ step(g,24)
+ assert.equal(g.waves.breakLeft,0)
+ assert.equal(supplyWave(g),0)
+ assert.equal(g.action('supply',{wave:2,kind:'wood'}),false)
+ assert.deepEqual(g.enemies.filter(e=>!e.dead),[acid],'gunfire cannot summon more enemies')
+ assert.deepEqual(g.items.filter(i=>!i.dropped),kept)
+ g.action('attack',Math.PI/2)
+ assert.ok(acid.dead)
+ g.tick(dt)
  assert.equal(g.waves.cleared,1)
- assert.equal(g.waves.score,500)
- assert.equal(p.hp,100)
- assert.equal(walker.windup,0)
- assert.equal(acid.cast,0)
- assert.ok(dist(p,walker)>1)
- assert.ok(g.enemies.includes(acid))
+ assert.equal(g.waves.score,700)
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ assert.equal(supplyWave(g),2)
  assert.ok(kept.every(i=>g.items.includes(i)))
  assert.ok(g.items.some(i=>i.kind===site.kind&&dist(i,site)<.01&&i.id!==site.id))
- assert.deepEqual(events.filter(e=>['roar','restock','spitterBurst','snarl'].includes(e.type)),[])
+ step(g,WAVE_BREAK*60-1)
+ assert.equal(g.waves.breakLeft,1)
+ assert.equal(g.waves.number,1)
+ g.tick(dt)
+ assert.equal(g.waves.number,2)
+ assert.equal(g.waves.calm,WAVE_CALM)
+ step(g,WAVE_CALM*60-1)
+ assert.equal(g.waves.score,700)
+ assert.deepEqual(events.filter(e=>['roar','snarl'].includes(e.type)),[])
  g.tick(dt)
  assert.equal(g.waves.calm,0)
  assert.equal(events.filter(e=>e.type==='roar').length,1)
+})
+
+test('surviving enemies close in past the old next-wave boundary without new reinforcements',()=>{
+ const g=field(),p=g.p
+ Object.assign(p,{x:0,z:6,inv:50})
+ const enemy=g.spawn('walker',0,10)
+ g.t=WAVE_SECONDS-dt
+ g.tick(dt)
+ assert.ok(dist(enemy,p)<4,'no retreat when the spawn clock expires')
+ step(g,(WAVE_BREAK+WAVE_CALM+1)*60)
+ assert.equal(g.waves.number,1)
+ assert.equal(g.waves.cleared,0)
+ assert.equal(g.waves.quiet,false)
+ assert.equal(g.waves.remaining,0)
+ assert.equal(supplyWave(g),0)
+ assert.deepEqual(g.enemies,[enemy])
+ g.action('grenade')
+ assert.ok(enemy.dead)
+ g.tick(dt)
+ assert.equal(g.waves.breakLeft,WAVE_BREAK)
+ assert.equal(g.waves.score,600)
+ step(g,WAVE_BREAK*60)
+ assert.equal(g.waves.number,2)
+ assert.equal(g.waves.calm,WAVE_CALM)
+})
+
+test('a straggler outside draw distance still counts and pursues the team',()=>{
+ const g=field()
+ for(const m of g.squad)Object.assign(m,{x:18,z:7+m.slot})
+ const enemy=g.spawn('walker',-18,7)
+ const distance=dist(g.p,enemy)
+ g.t=WAVE_SECONDS-dt
+ step(g,12)
+ assert.ok(g.enemies.includes(enemy))
+ assert.ok(dist(g.p,enemy)<distance)
+ assert.equal(g.waves.cleared,0)
+ assert.equal(supplyWave(g),0)
 })
 
 test('the surge cue starts on the exact 20s tick, even when the crowded field cannot spawn more',()=>{
